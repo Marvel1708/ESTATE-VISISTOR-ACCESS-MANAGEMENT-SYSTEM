@@ -1,27 +1,32 @@
 import express from 'express';
-import { protect, authorizeRoles } from '../middleware/authMiddleware.js';
 import {
+  getGuardDashboard,
   verifyPass,
-  requestPermission,
-  getApprovalStatus,
+  requestEntryPermission,
   confirmEntry,
-  logExit,
-  visitorsInside,
-  createWalkIn,
+  verifyExitPass,
+  confirmSignOut,
+  getVisitorsInside,
+  logWalkInVisitor,
+  getGuardVisitorHistory,
+  getGuardProfile,
 } from '../controllers/guardController.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-// Protect all Guard routes: user must be logged in as GUARD or ADMIN
-router.use(protect, authorizeRoles('GUARD', 'ADMIN'));
+router.use(protect, authorize('GUARD', 'ADMIN'));
 
-router.post('/verify-qr', verifyPass);
+router.get('/dashboard', getGuardDashboard);
+router.get('/profile', getGuardProfile);
 router.post('/verify-pass', verifyPass);
-router.post('/passes/:id/request-permission', requestPermission);
-router.get('/passes/:id/approval-status', getApprovalStatus);
+router.post('/request-permission/:passId', requestEntryPermission);
 router.post('/confirm-entry', confirmEntry);
-router.post('/checkout/:passId', logExit);
-router.get('/visitors-inside', visitorsInside);
-router.post('/walk-ins', createWalkIn);
+router.post('/verify-exit', verifyExitPass);
+router.post('/confirm-signout', confirmSignOut);
+router.post('/checkout/:passId', confirmSignOut);
+router.get('/visitors-inside', getVisitorsInside);
+router.post('/walk-ins', logWalkInVisitor);
+router.get('/visitor-history', getGuardVisitorHistory);
 
 export default router;

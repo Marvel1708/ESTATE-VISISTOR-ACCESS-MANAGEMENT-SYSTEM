@@ -1,29 +1,36 @@
 import jwt from 'jsonwebtoken';
+import prisma from '../config/db.js';
 
-// Checks if the user is logged in with a valid JWT token
-export const protect = (req, res, next) => {
-  const authHeader = req.headers.authorization;
-
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ message: 'Please log in first. No token provided.' });
-  }
-
-  const token = authHeader.split(' ')[1];
-
+export const protect = async (req, res, next) => {
   try {
-    req.user = jwt.verify(token, process.env.JWT_SECRET);
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ message: 'Not authorized. No token provided.' });
+    }
+
+    const token = authHeader.split(' ')[1];
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    const user = await prisma.user.findUnique({ where: { id: decoded.id } });
+    if (!user) {
+      return res.status(401).json({ message: 'User no longer exists.' });
+    }
+    if (!user.isActive) {
+      return res.status(403).json({ message: 'Account is deactivated. Contact Estate Management.' });
+    }
+
+    req.user = user;
     next();
   } catch (error) {
     return res.status(401).json({ message: 'Invalid or expired token.' });
   }
 };
 
-// Checks if the user has the required role (RESIDENT, GUARD, or ADMIN)
-export const authorizeRoles = (...allowedRoles) => {
-  return (req, res, next) => {
-    if (!allowedRoles.includes(req.user.role)) {
-      return res.status(403).json({ message: 'Access denied.' });
-    }
-    next();
-  };
+export const authorize = (...roles) => (req, res, next) => {
+  if (!req.user || !roles.includes(req.user.role)) {
+    return res.status(403).json({ message: `Access denied for role: ${req.user?.role || 'NONE'}` });
+  }
+  next();
 };
+
+
