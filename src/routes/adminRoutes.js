@@ -28,7 +28,14 @@ import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-router.use(protect, authorize('ADMIN'));
+const requireEstate = (req, res, next) => {
+  if (!req.user?.estateId) {
+    return res.status(403).json({ message: 'Your account is not linked to an estate. Contact the platform admin.' });
+  }
+  next();
+};
+
+router.use(protect, authorize('ADMIN'), requireEstate);
 
 /**
  * @swagger
@@ -358,4 +365,3 @@ router.get('/settings', getEstateSettings);
 router.put('/settings', updateEstateSettings);
 
 export default router;
-

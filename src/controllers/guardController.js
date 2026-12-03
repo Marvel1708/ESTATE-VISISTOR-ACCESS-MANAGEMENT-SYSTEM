@@ -3,12 +3,15 @@ import prisma from '../config/db.js';
 import { normalizePhone } from '../utils/phone.js';
 import { verifyQrToken } from '../utils/jwt.js';
 
-const logAudit = async (actorId, action, details) => {
-  await prisma.auditLog.create({ data: { actorId, action, details } });
+const logAudit = async (req, action, details) => {
+  await prisma.auditLog.create({
+    data: { actorId: req.user.id, action, details, estateId: req.user.estateId },
+  });
 };
 
-export const getGuardDashboard = async (_req, res) => {
+export const getGuardDashboard = async (req, res) => {
   try {
+    const { estateId } = req.user;
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
@@ -20,12 +23,12 @@ export const getGuardDashboard = async (_req, res) => {
       exitRequests,
       completedExits,
     ] = await Promise.all([
-      prisma.visitorPass.count({ where: { createdAt: { gte: startOfToday } } }),
-      prisma.visitorPass.count({ where: { status: 'ACTIVE', validTo: { gte: new Date() } } }),
-      prisma.visitorPass.count({ where: { status: 'PENDING' } }),
-      prisma.visitorPass.count({ where: { status: 'INSIDE' } }),
-      prisma.visitorPass.count({ where: { status: 'EXIT_REQUESTED' } }),
-      prisma.visitorPass.count({ where: { status: 'EXITED', exitedAt: { gte: startOfToday } } }),
+      prisma.visitorPass.count({ where: { estateId, createdAt: { gte: startOfToday } } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'ACTIVE', validTo: { gte: new Date() } } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'PENDING' } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'INSIDE' } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'EXIT_REQUESTED' } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'EXITED', exitedAt: { gte: startOfToday } } }),
     ]);
 
     res.json({
@@ -44,10 +47,14 @@ export const getGuardDashboard = async (_req, res) => {
 export const verifyPass = async (req, res) => {
   try {
     const { qrToken, passCode } = req.body;
+    const { estateId } = req.user;
     let pass = null;
 
     if (qrToken) {
       const decoded = verifyQrToken(qrToken);
+      if (decoded.estateId && decoded.estateId !== estateId) {
+        return res.status(403).json({ valid: false, reason: 'WRONG_ESTATE', message: 'This pass belongs to a different estate.' });
+      }
       pass = await prisma.visitorPass.findUnique({
         where: { id: decoded.passId },
         include: { resident: { select: { fullName: true, phoneNumber: true } }, house: true },
@@ -65,8 +72,13 @@ export const verifyPass = async (req, res) => {
       return res.status(404).json({ message: 'Invalid visitor token or QR code.' });
     }
 
+    if (pass.estateId !== estateId) {
+      return res.status(403).json({ valid: false, reason: 'WRONG_ESTATE', message: 'This pass belongs to a different estate.' });
+    }
+
     const blocked = await prisma.blockedVisitor.findFirst({
       where: {
+        estateId,
         phoneNumber: pass.visitorPhone,
         OR: [{ scope: 'ESTATE' }, { scope: 'HOUSE', houseId: pass.houseId }],
       },
@@ -76,7 +88,7 @@ export const verifyPass = async (req, res) => {
     }
 
     const alreadyInside = await prisma.visitorPass.findFirst({
-      where: { visitorPhone: pass.visitorPhone, status: { in: ['INSIDE', 'EXIT_REQUESTED'] } },
+      where: { estateId, visitorPhone: pass.visitorPhone, status: { in: ['INSIDE', 'EXIT_REQUESTED'] } },
     });
     if (alreadyInside) {
       return res.status(409).json({ message: 'Duplicate entry blocked: This visitor is already inside the estate.' });
@@ -97,7 +109,7 @@ export const verifyPass = async (req, res) => {
       include: { resident: { select: { fullName: true, phoneNumber: true } }, house: true },
     });
 
-    await logAudit(req.user.id, 'ENTRY_VERIFIED', 'Verified entry pass ' + pass.passCode + ' for ' + pass.visitorName);
+    await logAudit(req, 'ENTRY_VERIFIED', 'Verified entry pass ' + pass.passCode + ' for ' + pass.visitorName);
 
     res.json({
       message: 'Visitor pass verified.',
@@ -110,8 +122,8 @@ export const verifyPass = async (req, res) => {
 
 export const requestEntryPermission = async (req, res) => {
   try {
-    const pass = await prisma.visitorPass.findUnique({
-      where: { id: req.params.passId },
+    const pass = await prisma.visitorPass.findFirst({
+      where: { id: req.params.passId, estateId: req.user.estateId },
       include: { resident: { select: { fullName: true, phoneNumber: true } }, house: true },
     });
 
@@ -125,7 +137,7 @@ export const requestEntryPermission = async (req, res) => {
       include: { resident: { select: { fullName: true, phoneNumber: true } }, house: true },
     });
 
-    await logAudit(req.user.id, 'PERMISSION_REQUESTED', 'Requested entry approval from ' + pass.resident.fullName + ' for ' + pass.visitorName);
+    await logAudit(req, 'PERMISSION_REQUESTED', 'Requested entry approval from ' + pass.resident.fullName + ' for ' + pass.visitorName);
 
     res.json({
       message: 'Approval notification sent to ' + pass.resident.fullName + '.',
@@ -140,13 +152,13 @@ export const requestEntryPermission = async (req, res) => {
 export const confirmEntry = async (req, res) => {
   try {
     const { passId, gateName } = req.body;
-    const pass = await prisma.visitorPass.findUnique({ where: { id: passId } });
+    const pass = await prisma.visitorPass.findFirst({ where: { id: passId, estateId: req.user.estateId } });
 
     if (!pass) {
       return res.status(404).json({ message: 'Visitor pass not found.' });
     }
 
-    const estate = await prisma.estate.findFirst();
+    const estate = await prisma.estate.findUnique({ where: { id: req.user.estateId } });
     const requireApproval = estate?.requireResidentApprovalAtGate ?? true;
 
     if (requireApproval && pass.status !== 'APPROVED') {
@@ -175,7 +187,7 @@ export const confirmEntry = async (req, res) => {
       }),
     ]);
 
-    await logAudit(req.user.id, 'ENTRY_CONFIRMED', 'Admitted ' + pass.visitorName + ' (Pass: ' + pass.passCode + ')');
+    await logAudit(req, 'ENTRY_CONFIRMED', 'Admitted ' + pass.visitorName + ' (Pass: ' + pass.passCode + ')');
 
     res.json({
       message: 'Visitor entry confirmed. Status is now INSIDE.',
@@ -199,8 +211,8 @@ export const verifyExitPass = async (req, res) => {
       return res.status(400).json({ message: 'Provide exitQrToken or exitPassCode.' });
     }
 
-    const pass = await prisma.visitorPass.findUnique({
-      where: query,
+    const pass = await prisma.visitorPass.findFirst({
+      where: { ...query, estateId: req.user.estateId },
       include: { resident: { select: { fullName: true, phoneNumber: true } }, house: true },
     });
 
@@ -214,7 +226,7 @@ export const verifyExitPass = async (req, res) => {
       include: { resident: { select: { fullName: true, phoneNumber: true } }, house: true },
     });
 
-    await logAudit(req.user.id, 'EXIT_VERIFIED', 'Verified exit token for ' + pass.visitorName);
+    await logAudit(req, 'EXIT_VERIFIED', 'Verified exit token for ' + pass.visitorName);
 
     res.json({
       message: 'Exit verification pending. Call resident to confirm departure before sign-out.',
@@ -231,8 +243,8 @@ export const confirmSignOut = async (req, res) => {
     const passId = req.body.passId || req.params.passId;
     const { gateName } = req.body;
 
-    const pass = await prisma.visitorPass.findUnique({
-      where: { id: passId },
+    const pass = await prisma.visitorPass.findFirst({
+      where: { id: passId, estateId: req.user.estateId },
       include: { resident: { select: { fullName: true, phoneNumber: true } } },
     });
 
@@ -262,7 +274,7 @@ export const confirmSignOut = async (req, res) => {
       }),
     ]);
 
-    await logAudit(req.user.id, 'EXIT_CONFIRMED', 'Signed out ' + pass.visitorName);
+    await logAudit(req, 'EXIT_CONFIRMED', 'Signed out ' + pass.visitorName);
 
     res.json({
       message: 'Visitor signed out successfully and exit token invalidated.',
@@ -274,10 +286,10 @@ export const confirmSignOut = async (req, res) => {
   }
 };
 
-export const getVisitorsInside = async (_req, res) => {
+export const getVisitorsInside = async (req, res) => {
   try {
     const visitors = await prisma.visitorPass.findMany({
-      where: { status: { in: ['INSIDE', 'EXIT_REQUESTED'] } },
+      where: { estateId: req.user.estateId, status: { in: ['INSIDE', 'EXIT_REQUESTED'] } },
       include: {
         resident: { select: { fullName: true, phoneNumber: true } },
         house: { select: { houseNumber: true } },
@@ -300,8 +312,9 @@ export const logWalkInVisitor = async (req, res) => {
 try {
 const { visitorName, visitorPhone, purpose, houseNumber, additionalInfo } = req.body;
 const normalizedPhone = normalizePhone(visitorPhone);
+const estateId = req.user.estateId;
 const house = await prisma.house.findUnique({
-where: { houseNumber: houseNumber.trim() },
+where: { estateId_houseNumber: { estateId, houseNumber: houseNumber.trim() } },
 include: { residents: { where: { isActive: true }, take: 1 } },
 });
 if (!house || house.residents.length === 0) {
@@ -309,6 +322,7 @@ return res.status(404).json({ message: 'House number not found or has no active 
 }
 const blocked = await prisma.blockedVisitor.findFirst({
 where: {
+estateId,
 phoneNumber: normalizedPhone,
 OR: [{ scope: 'ESTATE' }, { scope: 'HOUSE', houseId: house.id }],
 },
@@ -321,6 +335,7 @@ const validFrom = new Date();
 const validTo = new Date(Date.now() + 4 * 60 * 60 * 1000);
 const pass = await prisma.visitorPass.create({
 data: {
+estateId,
 visitorName,
 visitorPhone: normalizedPhone,
 purpose,
@@ -336,7 +351,7 @@ residentId: house.residents[0].id,
 houseId: house.id,
 },
 });
-await logAudit(req.user.id, 'WALKIN_LOGGED', 'Logged walk-in ' + visitorName + ' for ' + house.houseNumber);
+await logAudit(req, 'WALKIN_LOGGED', 'Logged walk-in ' + visitorName + ' for ' + house.houseNumber);
 res.status(201).json({
 message: 'Walk-in visitor logged. Awaiting resident approval.',
 pass,
@@ -348,7 +363,7 @@ res.status(500).json({ message: error.message });
 export const getGuardVisitorHistory = async (req, res) => {
 try {
 const { name, phone, house, status, date } = req.query;
-const where = {};
+const where = { estateId: req.user.estateId };
 if (name) where.visitorName = { contains: name, mode: 'insensitive' };
 if (phone) where.visitorPhone = { contains: phone };
 if (house) where.house = { houseNumber: { contains: house, mode: 'insensitive' } };
