@@ -2,13 +2,18 @@ import bcrypt from 'bcryptjs';
 import prisma from '../config/db.js';
 import { normalizePhone } from '../utils/phone.js';
 
-const logAudit = async (actorId, action, details) => {
-  await prisma.auditLog.create({ data: { actorId, action, details } });
+const logAudit = async (req, action, details) => {
+  await prisma.auditLog.create({
+    data: { actorId: req.user.id, action, details, estateId: req.user.estateId },
+  });
 };
 
+const userInEstate = (id, estateId) => prisma.user.findFirst({ where: { id, estateId } });
+
 // 1. ADMINISTRATIVE OVERVIEW (8 KPI CARDS) (GET /api/admin/dashboard)
-export const getAdminDashboard = async (_req, res) => {
+export const getAdminDashboard = async (req, res) => {
   try {
+    const { estateId } = req.user;
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
@@ -22,14 +27,14 @@ export const getAdminDashboard = async (_req, res) => {
       pendingApprovals,
       rejectedVisitors,
     ] = await Promise.all([
-      prisma.user.count({ where: { role: 'RESIDENT' } }),
-      prisma.house.count(),
-      prisma.user.count({ where: { role: 'GUARD' } }),
-      prisma.visitorPass.count({ where: { createdAt: { gte: startOfToday } } }),
-      prisma.visitorPass.count({ where: { status: { in: ['INSIDE', 'EXIT_REQUESTED'] } } }),
-      prisma.visitorPass.count({ where: { status: 'EXITED' } }),
-      prisma.visitorPass.count({ where: { status: 'PENDING' } }),
-      prisma.visitorPass.count({ where: { status: 'REJECTED' } }),
+      prisma.user.count({ where: { estateId, role: 'RESIDENT' } }),
+      prisma.house.count({ where: { estateId } }),
+      prisma.user.count({ where: { estateId, role: 'GUARD' } }),
+      prisma.visitorPass.count({ where: { estateId, createdAt: { gte: startOfToday } } }),
+      prisma.visitorPass.count({ where: { estateId, status: { in: ['INSIDE', 'EXIT_REQUESTED'] } } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'EXITED' } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'PENDING' } }),
+      prisma.visitorPass.count({ where: { estateId, status: 'REJECTED' } }),
     ]);
 
     res.json({
@@ -51,7 +56,7 @@ export const getAdminDashboard = async (_req, res) => {
 export const getAllUsers = async (req, res) => {
   try {
     const { role, search } = req.query;
-    const where = {};
+    const where = { estateId: req.user.estateId };
     if (role) where.role = role;
     if (search) {
       where.OR = [
@@ -102,7 +107,7 @@ export const createResidentAccount = async (req, res) => {
     let houseId = null;
     if (houseNumber) {
       const house = await prisma.house.findUnique({
-        where: { houseNumber: houseNumber.trim() },
+        where: { estateId_houseNumber: { estateId: req.user.estateId, houseNumber: houseNumber.trim() } },
         include: { residents: { where: { isActive: true } } },
       });
       if (!house) {
@@ -122,13 +127,14 @@ export const createResidentAccount = async (req, res) => {
         email: email || null,
         password: hashedPassword,
         role: 'RESIDENT',
+        estateId: req.user.estateId,
         houseId,
         mustResetPassword: true,
       },
       include: { house: true },
     });
 
-    await logAudit(req.user.id, 'RESIDENT_CREATED', 'Created resident ' + fullName + ' (' + normalizedPhone + ')');
+    await logAudit(req, 'RESIDENT_CREATED', 'Created resident ' + fullName + ' (' + normalizedPhone + ')');
     res.status(201).json({ message: 'Resident account created.', resident });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -154,11 +160,12 @@ export const createGuardAccount = async (req, res) => {
         assignedGate: assignedGate || 'Main Gate',
         password: hashedPassword,
         role: 'GUARD',
+        estateId: req.user.estateId,
         mustResetPassword: true,
       },
     });
 
-    await logAudit(req.user.id, 'GUARD_CREATED', 'Created security officer ' + fullName + ' (Staff ID: ' + guard.staffId + ')');
+    await logAudit(req, 'GUARD_CREATED', 'Created security officer ' + fullName + ' (Staff ID: ' + guard.staffId + ')');
     res.status(201).json({ message: 'Security officer account created.', guard });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -169,6 +176,8 @@ export const createGuardAccount = async (req, res) => {
 export const updateUserAccount = async (req, res) => {
   try {
     const { fullName, email, staffId, dutyShift, assignedGate, username } = req.body;
+    const target = await userInEstate(req.params.userId, req.user.estateId);
+    if (!target) return res.status(404).json({ message: 'User not found.' });
     const updated = await prisma.user.update({
       where: { id: req.params.userId },
       data: {
@@ -181,7 +190,7 @@ export const updateUserAccount = async (req, res) => {
       },
     });
 
-    await logAudit(req.user.id, 'ACCOUNT_MODIFIED', 'Updated user account ' + updated.fullName);
+    await logAudit(req, 'ACCOUNT_MODIFIED', 'Updated user account ' + updated.fullName);
     res.json({ message: 'User account updated.', user: updated });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -192,10 +201,13 @@ export const updateUserAccount = async (req, res) => {
 export const assignResidentHouse = async (req, res) => {
   try {
     const { houseNumber } = req.body;
+    const { estateId } = req.user;
+    const target = await userInEstate(req.params.userId, estateId);
+    if (!target) return res.status(404).json({ message: 'User not found.' });
     const house = await prisma.house.upsert({
-      where: { houseNumber: houseNumber.trim() },
+      where: { estateId_houseNumber: { estateId, houseNumber: houseNumber.trim() } },
       update: {},
-      create: { houseNumber: houseNumber.trim() },
+      create: { estateId, houseNumber: houseNumber.trim() },
     });
 
     const updated = await prisma.user.update({
@@ -204,7 +216,7 @@ export const assignResidentHouse = async (req, res) => {
       include: { house: true },
     });
 
-    await logAudit(req.user.id, 'HOUSE_ASSIGNED', 'Assigned ' + updated.fullName + ' to ' + house.houseNumber);
+    await logAudit(req, 'HOUSE_ASSIGNED', 'Assigned ' + updated.fullName + ' to ' + house.houseNumber);
     res.json({ message: 'Resident linked to house.', user: updated });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -218,7 +230,7 @@ export const toggleUserStatus = async (req, res) => {
     const { isActive } = req.body;
     const activating = Boolean(isActive);
 
-    const targetUser = await prisma.user.findUnique({ where: { id: req.params.userId } });
+    const targetUser = await userInEstate(req.params.userId, req.user.estateId);
     if (!targetUser) return res.status(404).json({ message: 'User not found.' });
 
     if (activating && targetUser.role === 'RESIDENT' && targetUser.houseId) {
@@ -261,6 +273,8 @@ export const toggleUserStatus = async (req, res) => {
 export const adminResetUserPassword = async (req, res) => {
   try {
     const { newPassword, forceChangeOnLogin } = req.body;
+    const target = await userInEstate(req.params.userId, req.user.estateId);
+    if (!target) return res.status(404).json({ message: 'User not found.' });
     const hashedPassword = await bcrypt.hash(newPassword || 'Estate@2026', 10);
 
     const updated = await prisma.user.update({
@@ -271,7 +285,7 @@ export const adminResetUserPassword = async (req, res) => {
       },
     });
 
-    await logAudit(req.user.id, 'ADMIN_PASSWORD_RESET', 'Reset password for ' + updated.fullName);
+    await logAudit(req, 'ADMIN_PASSWORD_RESET', 'Reset password for ' + updated.fullName);
     res.json({ message: 'Password reset successfully.' });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -282,8 +296,10 @@ export const adminResetUserPassword = async (req, res) => {
 // 9. DELETE USER (DELETE /api/admin/users/:userId)
 export const deleteUser = async (req, res) => {
   try {
-    await prisma.user.delete({ where: { id: req.params.userId } });
-    await logAudit(req.user.id, 'USER_DELETED', 'Deleted user ID ' + req.params.userId);
+    const target = await userInEstate(req.params.userId, req.user.estateId);
+    if (!target) return res.status(404).json({ message: 'User not found.' });
+    await prisma.user.delete({ where: { id: target.id } });
+    await logAudit(req, 'USER_DELETED', 'Deleted user ID ' + req.params.userId);
     res.json({ message: 'User deleted.' });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -291,9 +307,10 @@ export const deleteUser = async (req, res) => {
 };
 
 // 10. HOUSE MANAGEMENT (GET, POST, PATCH /api/admin/houses)
-export const getAllHouses = async (_req, res) => {
+export const getAllHouses = async (req, res) => {
   try {
     const houses = await prisma.house.findMany({
+      where: { estateId: req.user.estateId },
       include: {
         residents: {
           select: { id: true, fullName: true, phoneNumber: true, isActive: true },
@@ -318,11 +335,14 @@ export const createHouse = async (req, res) => {
   try {
     const { houseNumber, blockOrStreet, description } = req.body;
     const house = await prisma.house.create({
-      data: { houseNumber: houseNumber.trim(), blockOrStreet, description },
+      data: { estateId: req.user.estateId, houseNumber: houseNumber.trim(), blockOrStreet, description },
     });
-    await logAudit(req.user.id, 'HOUSE_CREATED', 'Created house ' + house.houseNumber);
+    await logAudit(req, 'HOUSE_CREATED', 'Created house ' + house.houseNumber);
     res.status(201).json({ message: 'House registered.', house });
   } catch (error) {
+    if (error.code === 'P2002') {
+      return res.status(409).json({ message: 'This house number already exists in your estate.' });
+    }
     res.status(500).json({ message: error.message });
   }
 };
@@ -330,8 +350,10 @@ export const createHouse = async (req, res) => {
 export const updateHouse = async (req, res) => {
   try {
 const { houseNumber, blockOrStreet, description } = req.body;
+const existing = await prisma.house.findFirst({ where: { id: req.params.houseId, estateId: req.user.estateId } });
+if (!existing) return res.status(404).json({ message: 'House not found.' });
 const house = await prisma.house.update({
-where: { id: req.params.houseId },
+where: { id: existing.id },
 data: {
 ...(houseNumber && { houseNumber: houseNumber.trim() }),
 ...(blockOrStreet !== undefined && { blockOrStreet }),
@@ -347,7 +369,7 @@ res.status(500).json({ message: error.message });
 export const getAllVisitors = async (req, res) => {
 try {
 const { status, house, residentId, search } = req.query;
-const where = {};
+const where = { estateId: req.user.estateId };
 if (status) where.status = status;
 if (residentId) where.residentId = residentId;
 if (house) where.house = { houseNumber: { contains: house, mode: 'insensitive' } };
@@ -375,11 +397,16 @@ res.status(500).json({ message: error.message });
 // 12. CANCEL PASS (PATCH /api/admin/passes/:id/cancel)
 export const adminCancelPass = async (req, res) => {
 try {
+const existing = await prisma.visitorPass.findFirst({ where: { id: req.params.id, estateId: req.user.estateId } });
+if (!existing) return res.status(404).json({ message: 'Pass not found.' });
+if (['INSIDE', 'EXIT_REQUESTED', 'EXITED'].includes(existing.status)) {
+return res.status(409).json({ message: 'Pass already used. Log the exit instead of cancelling.' });
+}
 const pass = await prisma.visitorPass.update({
-where: { id: req.params.id },
+where: { id: existing.id },
 data: { status: 'CANCELLED' },
 });
-await logAudit(req.user.id, 'ADMIN_PASS_CANCELLED', 'Cancelled pass ' + pass.passCode);
+await logAudit(req, 'ADMIN_PASS_CANCELLED', 'Cancelled pass ' + pass.passCode);
 res.json({ message: 'Pass cancelled.', pass });
 } catch (error) {
 res.status(500).json({ message: error.message });
@@ -389,7 +416,7 @@ res.status(500).json({ message: error.message });
 export const getVisitHistory = async (req, res) => {
 try {
 const { from, to, house, phone, name, action } = req.query;
-const where = {};
+const where = { pass: { estateId: req.user.estateId } };
 if (action) where.action = action;
 if (from || to) {
 where.timestamp = {};
@@ -397,7 +424,6 @@ if (from) where.timestamp.gte = new Date(from);
 if (to) where.timestamp.lte = new Date(to);
 }
 if (house || phone || name) {
-where.pass = {};
 if (house) where.pass.house = { houseNumber: { contains: house, mode: 'insensitive' } };
 if (phone) where.pass.visitorPhone = { contains: phone };
 if (name) where.pass.visitorName = { contains: name, mode: 'insensitive' };
@@ -415,9 +441,10 @@ res.json({ count: logs.length, logs });
 res.status(500).json({ message: error.message });
 }
 };
-export const exportVisitHistoryCsv = async (_req, res) => {
+export const exportVisitHistoryCsv = async (req, res) => {
 try {
 const logs = await prisma.accessLog.findMany({
+where: { pass: { estateId: req.user.estateId } },
 include: {
 pass: { include: { house: true, resident: { select: { fullName: true } } } },
 guard: { select: { fullName: true, staffId: true } },
@@ -466,7 +493,7 @@ if (period === 'monthly') startDate.setDate(now.getDate() - 30);
 else if (period === 'weekly') startDate.setDate(now.getDate() - 7);
 else startDate.setHours(0, 0, 0, 0);
 const passes = await prisma.visitorPass.findMany({
-where: { createdAt: { gte: startDate } },
+where: { estateId: req.user.estateId, createdAt: { gte: startDate } },
 include: { house: true },
 });
 const totalVisitors = passes.length;
@@ -502,10 +529,10 @@ res.status(500).json({ message: error.message });
 }
 };
 // 15. BLOCKED VISITORS (ESTATE-WIDE) (GET, POST, DELETE /api/admin/blocked-visitors)
-export const getEstateBlockedVisitors = async (_req, res) => {
+export const getEstateBlockedVisitors = async (req, res) => {
 try {
 const list = await prisma.blockedVisitor.findMany({
-where: { scope: 'ESTATE' },
+where: { estateId: req.user.estateId, scope: 'ESTATE' },
 orderBy: { createdAt: 'desc' },
 });
 res.json({ count: list.length, blockedVisitors: list });
@@ -518,13 +545,14 @@ try {
 const { fullName, phoneNumber, reason } = req.body;
 const blocked = await prisma.blockedVisitor.create({
 data: {
+estateId: req.user.estateId,
 fullName,
 phoneNumber: normalizePhone(phoneNumber),
 reason,
 scope: 'ESTATE',
 },
 });
-await logAudit(req.user.id, 'VISITOR_BLOCKED_ESTATE', 'Blocked ' + fullName + ' (' + phoneNumber + ')');
+await logAudit(req, 'VISITOR_BLOCKED_ESTATE', 'Blocked ' + fullName + ' (' + phoneNumber + ')');
 res.status(201).json({ message: 'Visitor blocked estate-wide.', blockedVisitor: blocked });
 } catch (error) {
 res.status(500).json({ message: error.message });
@@ -532,16 +560,18 @@ res.status(500).json({ message: error.message });
 };
 export const unblockEstateVisitor = async (req, res) => {
 try {
-await prisma.blockedVisitor.delete({ where: { id: req.params.id } });
+const removed = await prisma.blockedVisitor.deleteMany({ where: { id: req.params.id, estateId: req.user.estateId, scope: 'ESTATE' } });
+if (removed.count === 0) return res.status(404).json({ message: 'Blocked entry not found.' });
 res.json({ message: 'Visitor unblocked.' });
 } catch (error) {
 res.status(500).json({ message: error.message });
 }
 };
 // 16. AUDIT LOGS (GET /api/admin/audit-logs)
-export const getAuditLogs = async (_req, res) => {
+export const getAuditLogs = async (req, res) => {
 try {
 const logs = await prisma.auditLog.findMany({
+where: { estateId: req.user.estateId },
 include: { actor: { select: { fullName: true, role: true, staffId: true } } },
 orderBy: { createdAt: 'desc' },
 take: 200,
@@ -552,12 +582,10 @@ res.status(500).json({ message: error.message });
 }
 };
 // 17. ESTATE SETTINGS (GET & PUT /api/admin/settings)
-export const getEstateSettings = async (_req, res) => {
+export const getEstateSettings = async (req, res) => {
 try {
-let estate = await prisma.estate.findFirst();
-if (!estate) {
-estate = await prisma.estate.create({ data: {} });
-}
+const estate = await prisma.estate.findUnique({ where: { id: req.user.estateId } });
+if (!estate) return res.status(404).json({ message: 'Estate not found.' });
 res.json({ settings: estate });
 } catch (error) {
 res.status(500).json({ message: error.message });
@@ -566,10 +594,8 @@ res.status(500).json({ message: error.message });
 export const updateEstateSettings = async (req, res) => {
 try {
 const { estateName, passExpiryHours, requireResidentApprovalAtGate, estateRules } = req.body;
-let estate = await prisma.estate.findFirst();
-if (!estate) {
-estate = await prisma.estate.create({ data: {} });
-}
+const estate = await prisma.estate.findUnique({ where: { id: req.user.estateId } });
+if (!estate) return res.status(404).json({ message: 'Estate not found.' });
 const updated = await prisma.estate.update({
 where: { id: estate.id },
 data: {
@@ -581,7 +607,7 @@ requireResidentApprovalAtGate: Boolean(requireResidentApprovalAtGate),
 ...(estateRules !== undefined && { estateRules }),
 },
 });
-await logAudit(req.user.id, 'SETTINGS_UPDATED', 'Updated estate settings');
+await logAudit(req, 'SETTINGS_UPDATED', 'Updated estate settings');
 res.json({ message: 'Estate settings updated.', settings: updated });
 } catch (error) {
 res.status(500).json({ message: error.message });

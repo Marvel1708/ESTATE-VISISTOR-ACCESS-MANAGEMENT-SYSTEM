@@ -15,7 +15,14 @@ import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-router.use(protect, authorize('GUARD', 'ADMIN'));
+const requireEstate = (req, res, next) => {
+  if (!req.user?.estateId) {
+    return res.status(403).json({ message: 'Your account is not linked to an estate. Contact the platform admin.' });
+  }
+  next();
+};
+
+router.use(protect, authorize('GUARD', 'ADMIN'), requireEstate);
 
 router.get('/dashboard', getGuardDashboard);
 router.get('/profile', getGuardProfile);
