@@ -8,9 +8,10 @@ datasource db {
 }
 
 enum Role {
-  RESIDENT
-  GUARD
+  SUPER_ADMIN
   ADMIN
+  GUARD
+  RESIDENT
 }
 
 enum PassStatus {
@@ -36,25 +37,37 @@ enum BlockScope {
 }
 
 model Estate {
-  id                            String   @id @default(cuid())
-  name                          String   @default("Palmview Gardens Estate")
-  passExpiryHours               Int      @default(4)
-  requireResidentApprovalAtGate Boolean  @default(true)
+  id                            String           @id @default(cuid())
+  name                          String
+  estateCode                    String           @unique
+  address                       String?
+  isActive                      Boolean          @default(true)
+  passExpiryHours               Int              @default(4)
+  requireResidentApprovalAtGate Boolean          @default(true)
   estateRules                   String?
-  createdAt                     DateTime @default(now())
-  updatedAt                     DateTime @updatedAt
+  houses                        House[]
+  users                         User[]
+  passes                        VisitorPass[]
+  blockedList                   BlockedVisitor[]
+  auditLogs                     AuditLog[]
+  createdAt                     DateTime         @default(now())
+  updatedAt                     DateTime         @updatedAt
 }
 
 model House {
   id            String           @id @default(cuid())
-  houseNumber   String           @unique
+  houseNumber   String
   blockOrStreet String?
   description   String?
+  estateId      String
+  estate        Estate           @relation(fields: [estateId], references: [id], onDelete: Cascade)
   residents     User[]
   passes        VisitorPass[]
   blockedList   BlockedVisitor[]
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt
+
+  @@unique([estateId, houseNumber])
 }
 
 model User {
@@ -62,7 +75,7 @@ model User {
   fullName          String
   phoneNumber       String        @unique
   username          String?       @unique
-  email             String?       @unique
+  email             String        @unique
   password          String
   role              Role          @default(RESIDENT)
   staffId           String?       @unique
@@ -72,6 +85,8 @@ model User {
   mustResetPassword Boolean       @default(false)
   notifySms         Boolean       @default(true)
   notifyPush        Boolean       @default(true)
+  estateId          String?
+  estate            Estate?       @relation(fields: [estateId], references: [id], onDelete: Cascade)
   houseId           String?
   house             House?        @relation(fields: [houseId], references: [id], onDelete: SetNull)
   passesCreated     VisitorPass[] @relation("ResidentPasses")
@@ -82,12 +97,12 @@ model User {
 }
 
 model OtpCode {
-  id          String   @id @default(cuid())
-  phoneNumber String
-  code        String
-  expiresAt   DateTime
-  used        Boolean  @default(false)
-  createdAt   DateTime @default(now())
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
 }
 
 model VisitorPass {
@@ -116,6 +131,8 @@ model VisitorPass {
   admittedById     String?
   exitVerifiedById String?
   exitedById       String?
+  estateId         String
+  estate           Estate      @relation(fields: [estateId], references: [id], onDelete: Cascade)
   residentId       String
   resident         User        @relation("ResidentPasses", fields: [residentId], references: [id], onDelete: Cascade)
   houseId          String?
@@ -142,6 +159,8 @@ model BlockedVisitor {
   phoneNumber String
   reason      String?
   scope       BlockScope @default(ESTATE)
+  estateId    String
+  estate      Estate     @relation(fields: [estateId], references: [id], onDelete: Cascade)
   houseId     String?
   house       House?     @relation(fields: [houseId], references: [id], onDelete: Cascade)
   createdAt   DateTime   @default(now())
@@ -151,6 +170,8 @@ model AuditLog {
   id        String   @id @default(cuid())
   action    String
   details   String?
+  estateId  String?
+  estate    Estate?  @relation(fields: [estateId], references: [id], onDelete: Cascade)
   actorId   String?
   actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())

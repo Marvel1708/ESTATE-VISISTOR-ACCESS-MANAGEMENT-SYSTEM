@@ -1,39 +1,133 @@
 import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import prisma from '../config/db.js';
 import { normalizePhone } from '../utils/phone.js';
 import { createToken } from '../utils/jwt.js';
+import { sendResetPasswordEmail } from '../utils/email.js';
 
+export const getPublicEstates = async (_req, res) => {
+  try {
+    const estates = await prisma.estate.findMany({
+      where: { isActive: true },
+      select: { id: true, name: true, address: true },
+      orderBy: { name: 'asc' },
+    });
+    res.json({ count: estates.length, estates });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const registerSuperAdmin = async (req, res) => {
+  try {
+    const { fullName, phoneNumber, email, password, superAdminCode } = req.body;
+    if (superAdminCode !== process.env.SUPER_ADMIN_SECRET_CODE) {
+      return res.status(403).json({ message: 'Invalid Super Admin code.' });
+    }
+
+    const normalizedPhone = normalizePhone(phoneNumber);
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const exists = await prisma.user.findFirst({
+      where: { OR: [{ phoneNumber: normalizedPhone }, { email: normalizedEmail }] },
+    });
+    if (exists) return res.status(409).json({ message: 'Phone number or email already registered.' });
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const user = await prisma.user.create({
+      data: {
+        fullName: fullName.trim(),
+        phoneNumber: normalizedPhone,
+        email: normalizedEmail,
+        password: hashedPassword,
+        role: 'SUPER_ADMIN',
+      },
+    });
+
+    res.status(201).json({
+      message: 'SUPER_ADMIN registered successfully!',
+      token: createToken(user),
+      user: {
+        id: user.id,
+        fullName: user.fullName,
+        email: user.email,
+        phoneNumber: user.phoneNumber,
+        role: user.role,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
 
 const register = async (req, res) => {
   try {
-    const { fullName, phoneNumber, email, houseNumber, password, role, adminCode } = req.body;
+    const {
+      fullName,
+      phoneNumber,
+      email,
+      houseNumber,
+      estateCode,
+      estateId,
+      estateName,
+      password,
+      role,
+    } = req.body;
+
     const normalizedPhone = normalizePhone(phoneNumber);
+    const normalizedEmail = email.trim().toLowerCase();
     const targetRole = role === 'ADMIN' ? 'ADMIN' : 'RESIDENT';
 
-    if (targetRole === 'ADMIN' && adminCode !== process.env.ADMIN_SECRET_CODE) {
-      return res.status(403).json({ message: 'Invalid admin secret code.' });
-    }
+    const existingPhone = await prisma.user.findUnique({ where: { phoneNumber: normalizedPhone } });
+    if (existingPhone) return res.status(409).json({ message: 'Phone number already registered.' });
 
-    const existing = await prisma.user.findUnique({ where: { phoneNumber: normalizedPhone } });
-    if (existing) {
-      return res.status(409).json({ message: 'Phone number already registered.' });
-    }
+    const existingEmail = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (existingEmail) return res.status(409).json({ message: 'Email address already registered.' });
 
+    let targetEstate = null;
     let houseId = null;
-    if (targetRole === 'RESIDENT') {
+
+    if (targetRole === 'ADMIN') {
+      if (!estateCode || !estateCode.trim()) {
+        return res.status(400).json({ message: 'Secret Estate Code is required. Contact Super Admin.' });
+      }
+      targetEstate = await prisma.estate.findUnique({
+        where: { estateCode: estateCode.trim().toUpperCase() },
+      });
+      if (!targetEstate) {
+        return res.status(404).json({ message: 'Invalid Estate Code. Contact Super Admin.' });
+      }
+    } else {
+      if ((!estateName || !estateName.trim()) && (!estateId || !estateId.trim())) {
+        return res.status(400).json({ message: 'Please select your estate from the dropdown.' });
+      }
       if (!houseNumber || !houseNumber.trim()) {
         return res.status(400).json({ message: 'House number is required for resident registration.' });
       }
 
+      targetEstate = estateId
+        ? await prisma.estate.findUnique({ where: { id: estateId.trim() } })
+        : await prisma.estate.findFirst({
+            where: { name: { equals: estateName.trim(), mode: 'insensitive' }, isActive: true },
+          });
+
+      if (!targetEstate || !targetEstate.isActive) {
+        return res.status(404).json({ message: 'Selected estate was not found or is inactive.' });
+      }
+
       const house = await prisma.house.findUnique({
-        where: { houseNumber: houseNumber.trim() },
+        where: {
+          estateId_houseNumber: {
+            estateId: targetEstate.id,
+            houseNumber: houseNumber.trim(),
+          },
+        },
         include: { residents: { where: { isActive: true } } },
       });
 
       if (!house) {
         return res.status(404).json({
-          message: 'House number is not registered in this estate. Please contact Estate Admin.',
+          message: 'House number is not registered in ' + targetEstate.name + '. Please contact Estate Admin.',
         });
       }
 
@@ -51,20 +145,27 @@ const register = async (req, res) => {
       data: {
         fullName: fullName.trim(),
         phoneNumber: normalizedPhone,
-        email: email ? email.trim().toLowerCase() : null,
+        email: normalizedEmail,
         password: hashedPassword,
         role: targetRole,
+        estateId: targetEstate.id,
         houseId,
       },
-      include: { house: true },
+      include: { house: true, estate: true },
     });
 
     res.status(201).json({
       message: user.role + ' registered successfully!',
       token: createToken(user),
+      estate: {
+        id: user.estate.id,
+        name: user.estate.name,
+        ...(user.role === 'ADMIN' && { estateCode: user.estate.estateCode }),
+      },
       user: {
         id: user.id,
         fullName: user.fullName,
+        email: user.email,
         phoneNumber: user.phoneNumber,
         houseNumber: user.house?.houseNumber || null,
         role: user.role,
@@ -74,7 +175,6 @@ const register = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
-
 
 export const registerResident = async (req, res) => {
   req.body = { ...req.body, role: 'RESIDENT' };
@@ -93,15 +193,24 @@ export const login = async (req, res) => {
     const normalizedPhone = normalizePhone(identifier);
 
     const user = await prisma.user.findFirst({
-      where: { OR: [{ phoneNumber: normalizedPhone }, { username: identifier }] },
-      include: { house: true },
+      where: {
+        OR: [
+          { email: identifier.toLowerCase() },
+          { phoneNumber: normalizedPhone },
+          { username: identifier },
+        ],
+      },
+      include: { house: true, estate: true },
     });
 
     if (!user || !user.password) {
       return res.status(401).json({ message: 'Invalid credentials.' });
     }
     if (!user.isActive) {
-      return res.status(403).json({ message: 'Account is deactivated. Contact Estate Management.' });
+      return res.status(403).json({ message: 'Account is deactivated. Contact Management.' });
+    }
+    if (user.estate && !user.estate.isActive && user.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({ message: 'This estate is currently suspended.' });
     }
 
     const isValid = await bcrypt.compare(password, user.password);
@@ -113,9 +222,17 @@ export const login = async (req, res) => {
       message: 'Login successful!',
       token: createToken(user),
       mustResetPassword: user.mustResetPassword,
+      estate: user.estate
+        ? {
+            id: user.estate.id,
+            name: user.estate.name,
+            ...(user.role === 'ADMIN' && { estateCode: user.estate.estateCode }),
+          }
+        : null,
       user: {
         id: user.id,
         fullName: user.fullName,
+        email: user.email,
         username: user.username,
         staffId: user.staffId,
         dutyShift: user.dutyShift,
@@ -132,15 +249,24 @@ export const login = async (req, res) => {
 
 export const sendOtp = async (req, res) => {
   try {
-    const normalizedPhone = normalizePhone(req.body.phoneNumber);
-    const user = await prisma.user.findUnique({ where: { phoneNumber: normalizedPhone } });
-    if (!user) return res.status(404).json({ message: 'No account found with this phone number.' });
+    const email = req.body.email?.trim().toLowerCase();
+    if (!email) return res.status(400).json({ message: 'Email address is required.' });
 
-    const code = crypto.randomInt(100000, 999999).toString();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user) return res.status(404).json({ message: 'No account found with this email address.' });
 
-    await prisma.otpCode.create({ data: { phoneNumber: normalizedPhone, code, expiresAt } });
-    res.json({ message: 'OTP generated.', otpCode: code });
+    const resetToken = jwt.sign(
+      { userId: user.id, email: user.email, purpose: 'PASSWORD_RESET' },
+      process.env.JWT_SECRET,
+      { expiresIn: '10m' }
+    );
+
+    await sendResetPasswordEmail(user.email, resetToken);
+
+    res.json({
+      message: 'Password reset link sent to ' + user.email + '.',
+      token: resetToken,
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -148,40 +274,44 @@ export const sendOtp = async (req, res) => {
 
 export const verifyOtp = async (req, res) => {
   try {
-    const normalizedPhone = normalizePhone(req.body.phoneNumber);
-    const record = await prisma.otpCode.findFirst({
-      where: { phoneNumber: normalizedPhone, code: req.body.otpCode, used: false, expiresAt: { gt: new Date() } },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (!record) return res.status(400).json({ message: 'Invalid or expired OTP.' });
-    res.json({ message: 'OTP verified.' });
-  } catch (error) {
-    res.status(500).json({ message: error.message });
+    const token = req.body.token || req.params.token;
+    if (!token) return res.status(400).json({ message: 'Reset token is required.' });
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.purpose !== 'PASSWORD_RESET') {
+      return res.status(400).json({ message: 'Invalid reset token.' });
+    }
+    res.json({ message: 'Reset link verified.' });
+  } catch (_error) {
+    res.status(400).json({ message: 'Invalid or expired reset link.' });
   }
 };
 
 export const resetPassword = async (req, res) => {
   try {
-    const normalizedPhone = normalizePhone(req.body.phoneNumber);
-    const otpCode = req.body.otpCode?.toString().trim();
+    const token = req.body.token || req.params.token;
     const { newPassword } = req.body;
 
-    const record = await prisma.otpCode.findFirst({
-      where: { phoneNumber: normalizedPhone, code: otpCode, used: false, expiresAt: { gt: new Date() } },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (!record) return res.status(400).json({ message: 'Invalid or expired OTP.' });
+    if (!token) return res.status(400).json({ message: 'Reset token is required.' });
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (_err) {
+      return res.status(400).json({ message: 'Invalid or expired password reset link.' });
+    }
+
+    if (decoded.purpose !== 'PASSWORD_RESET') {
+      return res.status(400).json({ message: 'Invalid reset token.' });
+    }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await prisma.$transaction([
-      prisma.user.update({
-        where: { phoneNumber: normalizedPhone },
-        data: { password: hashedPassword, mustResetPassword: false },
-      }),
-      prisma.otpCode.update({ where: { id: record.id }, data: { used: true } }),
-    ]);
+    await prisma.user.update({
+      where: { id: decoded.userId },
+      data: { password: hashedPassword, mustResetPassword: false },
+    });
 
-    res.json({ message: 'Password reset successful.' });
+    res.json({ message: 'Password reset successful!' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -204,4 +334,3 @@ export const changePassword = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
-
