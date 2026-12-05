@@ -10,15 +10,15 @@ datasource db {
 enum Role {
   SUPER_ADMIN
   ADMIN
-  GUARD
   RESIDENT
+  GUARD
 }
 
 enum PassStatus {
+  ACTIVE
   PENDING
   APPROVED
   REJECTED
-  ACTIVE
   INSIDE
   EXIT_REQUESTED
   EXITED
@@ -31,14 +31,9 @@ enum LogAction {
   OUT
 }
 
-enum BlockScope {
-  ESTATE
-  HOUSE
-}
-
 model Estate {
   id                            String           @id @default(cuid())
-  name                          String
+  name                          String           @unique
   estateCode                    String           @unique
   address                       String?
   isActive                      Boolean          @default(true)
@@ -48,68 +43,66 @@ model Estate {
   houses                        House[]
   users                         User[]
   passes                        VisitorPass[]
-  blockedList                   BlockedVisitor[]
+  blockedVisitors               BlockedVisitor[]
   auditLogs                     AuditLog[]
+  notifications                 Notification[]
   createdAt                     DateTime         @default(now())
   updatedAt                     DateTime         @updatedAt
 }
 
 model House {
-  id            String           @id @default(cuid())
-  houseNumber   String
-  blockOrStreet String?
-  description   String?
-  estateId      String
-  estate        Estate           @relation(fields: [estateId], references: [id], onDelete: Cascade)
-  residents     User[]
-  passes        VisitorPass[]
-  blockedList   BlockedVisitor[]
-  createdAt     DateTime         @default(now())
-  updatedAt     DateTime         @updatedAt
+  id              String           @id @default(cuid())
+  houseNumber     String
+  blockOrStreet   String?
+  description     String?
+  estateId        String
+  estate          Estate           @relation(fields: [estateId], references: [id], onDelete: Cascade)
+  residents       User[]
+  passes          VisitorPass[]
+  blockedVisitors BlockedVisitor[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
 
   @@unique([estateId, houseNumber])
+  @@index([estateId])
 }
 
 model User {
-  id                String        @id @default(cuid())
+  id                String         @id @default(cuid())
   fullName          String
-  phoneNumber       String        @unique
-  username          String?       @unique
-  email             String        @unique
-  password          String
-  role              Role          @default(RESIDENT)
-  staffId           String?       @unique
+  email             String         @unique
+  username          String?        @unique
+  staffId           String?        @unique
   dutyShift         String?
   assignedGate      String?
-  isActive          Boolean       @default(true)
-  mustResetPassword Boolean       @default(false)
-  notifySms         Boolean       @default(true)
-  notifyPush        Boolean       @default(true)
+  phoneNumber       String         @unique
+  password          String
+  role              Role           @default(RESIDENT)
+  isActive          Boolean        @default(true)
+  mustResetPassword Boolean        @default(false)
   estateId          String?
-  estate            Estate?       @relation(fields: [estateId], references: [id], onDelete: Cascade)
+  estate            Estate?        @relation(fields: [estateId], references: [id], onDelete: Cascade)
   houseId           String?
-  house             House?        @relation(fields: [houseId], references: [id], onDelete: SetNull)
-  passesCreated     VisitorPass[] @relation("ResidentPasses")
-  accessLogs        AccessLog[]   @relation("GuardLogs")
+  house             House?         @relation(fields: [houseId], references: [id])
+  createdPasses     VisitorPass[]  @relation("ResidentPasses")
+  verifiedPasses    VisitorPass[]  @relation("GuardVerified")
+  admittedPasses    VisitorPass[]  @relation("GuardAdmitted")
+  exitVerified      VisitorPass[]  @relation("GuardExitVerified")
+  exitedPasses      VisitorPass[]  @relation("GuardExited")
+  accessLogs        AccessLog[]
   auditLogs         AuditLog[]
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
-}
+  notifications     Notification[]
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
 
-model OtpCode {
-  id        String   @id @default(cuid())
-  email     String
-  code      String
-  expiresAt DateTime
-  used      Boolean  @default(false)
-  createdAt DateTime @default(now())
+  @@index([estateId, role])
+  @@index([houseId])
 }
 
 model VisitorPass {
   id               String      @id @default(cuid())
   visitorName      String
   visitorPhone     String
-  visitorPhotoUrl  String?
   purpose          String
   additionalInfo   String?
   passCode         String      @unique
@@ -118,61 +111,104 @@ model VisitorPass {
   exitQrToken      String?     @unique
   status           PassStatus  @default(ACTIVE)
   isWalkIn         Boolean     @default(false)
-  isDomesticStaff  Boolean     @default(false)
-  staffRole        String?
-  validFrom        DateTime
+  validFrom        DateTime    @default(now())
   validTo          DateTime
-  approvedAt       DateTime?
   enteredAt        DateTime?
   exitRequestedAt  DateTime?
   exitedAt         DateTime?
-  acknowledgedAt   DateTime?
-  verifiedById     String?
-  admittedById     String?
-  exitVerifiedById String?
-  exitedById       String?
   estateId         String
   estate           Estate      @relation(fields: [estateId], references: [id], onDelete: Cascade)
   residentId       String
-  resident         User        @relation("ResidentPasses", fields: [residentId], references: [id], onDelete: Cascade)
-  houseId          String?
-  house            House?      @relation(fields: [houseId], references: [id], onDelete: SetNull)
+  resident         User        @relation("ResidentPasses", fields: [residentId], references: [id])
+  houseId          String
+  house            House       @relation(fields: [houseId], references: [id])
+  verifiedById     String?
+  verifiedBy       User?       @relation("GuardVerified", fields: [verifiedById], references: [id])
+  admittedById     String?
+  admittedBy       User?       @relation("GuardAdmitted", fields: [admittedById], references: [id])
+  exitVerifiedById String?
+  exitVerifiedBy   User?       @relation("GuardExitVerified", fields: [exitVerifiedById], references: [id])
+  exitedById       String?
+  exitedBy         User?       @relation("GuardExited", fields: [exitedById], references: [id])
   accessLogs       AccessLog[]
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
+
+  @@index([estateId, status])
+  @@index([estateId, createdAt])
+  @@index([residentId])
+  @@index([houseId])
 }
 
 model AccessLog {
   id        String      @id @default(cuid())
   action    LogAction
   gateName  String      @default("Main Gate")
+  timestamp DateTime    @default(now())
   passId    String
   pass      VisitorPass @relation(fields: [passId], references: [id], onDelete: Cascade)
   guardId   String
-  guard     User        @relation("GuardLogs", fields: [guardId], references: [id], onDelete: Cascade)
-  timestamp DateTime    @default(now())
+  guard     User        @relation(fields: [guardId], references: [id])
+
+  @@index([passId])
+  @@index([guardId])
 }
 
 model BlockedVisitor {
-  id          String     @id @default(cuid())
+  id          String   @id @default(cuid())
   fullName    String
   phoneNumber String
   reason      String?
-  scope       BlockScope @default(ESTATE)
+  scope       String   @default("ESTATE")
   estateId    String
-  estate      Estate     @relation(fields: [estateId], references: [id], onDelete: Cascade)
+  estate      Estate   @relation(fields: [estateId], references: [id], onDelete: Cascade)
   houseId     String?
-  house       House?     @relation(fields: [houseId], references: [id], onDelete: Cascade)
-  createdAt   DateTime   @default(now())
+  house       House?   @relation(fields: [houseId], references: [id])
+  createdAt   DateTime @default(now())
+
+  @@index([estateId, phoneNumber])
+  @@index([houseId])
 }
 
 model AuditLog {
   id        String   @id @default(cuid())
   action    String
-  details   String?
+  details   String
   estateId  String?
   estate    Estate?  @relation(fields: [estateId], references: [id], onDelete: Cascade)
   actorId   String?
-  actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actor     User?    @relation(fields: [actorId], references: [id])
   createdAt DateTime @default(now())
+
+  @@index([estateId, createdAt])
+}
+
+model Notification {
+  id           String   @id @default(cuid())
+  title        String
+  message      String
+  type         String   @default("VISITOR_ALERT") // VISITOR_ARRIVAL | WALKIN_REQUEST | VISITOR_ENTERED | VISITOR_EXITED | SYSTEM
+  actionStatus String   @default("NONE")          // NONE | PENDING | APPROVED | REJECTED
+  isRead       Boolean  @default(false)
+  passId       String?
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  estateId     String
+  estate       Estate   @relation(fields: [estateId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@index([estateId, createdAt])
+}
+
+
+model OtpCode {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([email])
 }
