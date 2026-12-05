@@ -7,10 +7,11 @@ const logAudit = async (actorId, action, details) => {
 };
 
 // 1. ADMINISTRATIVE OVERVIEW (8 KPI CARDS) (GET /api/admin/dashboard)
-export const getAdminDashboard = async (_req, res) => {
+export const getAdminDashboard = async (req, res) => {
   try {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
+    const estateId = req.user?.estateId;
 
     const [
       totalResidents,
@@ -22,14 +23,14 @@ export const getAdminDashboard = async (_req, res) => {
       pendingApprovals,
       rejectedVisitors,
     ] = await Promise.all([
-      prisma.user.count({ where: { role: 'RESIDENT' } }),
-      prisma.house.count(),
-      prisma.user.count({ where: { role: 'GUARD' } }),
-      prisma.visitorPass.count({ where: { createdAt: { gte: startOfToday } } }),
-      prisma.visitorPass.count({ where: { status: { in: ['INSIDE', 'EXIT_REQUESTED'] } } }),
-      prisma.visitorPass.count({ where: { status: 'EXITED' } }),
-      prisma.visitorPass.count({ where: { status: 'PENDING' } }),
-      prisma.visitorPass.count({ where: { status: 'REJECTED' } }),
+      prisma.user.count({ where: { role: 'RESIDENT', ...(estateId ? { estateId } : {}) } }),
+      prisma.house.count({ where: { ...(estateId ? { estateId } : {}) } }),
+      prisma.user.count({ where: { role: 'GUARD', ...(estateId ? { estateId } : {}) } }),
+      prisma.visitorPass.count({ where: { createdAt: { gte: startOfToday }, ...(estateId ? { estateId } : {}) } }),
+      prisma.visitorPass.count({ where: { status: { in: ['INSIDE', 'EXIT_REQUESTED'] }, ...(estateId ? { estateId } : {}) } }),
+      prisma.visitorPass.count({ where: { status: 'EXITED', ...(estateId ? { estateId } : {}) } }),
+      prisma.visitorPass.count({ where: { status: 'PENDING', ...(estateId ? { estateId } : {}) } }),
+      prisma.visitorPass.count({ where: { status: 'REJECTED', ...(estateId ? { estateId } : {}) } }),
     ]);
 
     res.json({
@@ -51,7 +52,9 @@ export const getAdminDashboard = async (_req, res) => {
 export const getAllUsers = async (req, res) => {
   try {
     const { role, search } = req.query;
+    const estateId = req.user?.estateId;
     const where = {};
+    if (estateId) where.estateId = estateId;
     if (role) where.role = role;
     if (search) {
       where.OR = [
@@ -99,10 +102,13 @@ export const createResidentAccount = async (req, res) => {
     const existing = await prisma.user.findUnique({ where: { phoneNumber: normalizedPhone } });
     if (existing) return res.status(409).json({ message: 'Phone number already registered.' });
 
+    const estateId = req.user?.estateId;
+    if (!estateId) return res.status(400).json({ message: "Estate context is required." });
+
     let houseId = null;
     if (houseNumber) {
-      const house = await prisma.house.findUnique({
-        where: { houseNumber: houseNumber.trim() },
+      const house = await prisma.house.findFirst({
+        where: { houseNumber: houseNumber.trim(), estateId },
         include: { residents: { where: { isActive: true } } },
       });
       if (!house) {
@@ -123,6 +129,7 @@ export const createResidentAccount = async (req, res) => {
         password: hashedPassword,
         role: 'RESIDENT',
         houseId,
+        estateId,
         mustResetPassword: true,
       },
       include: { house: true },
@@ -141,6 +148,8 @@ export const createGuardAccount = async (req, res) => {
     const { fullName, phoneNumber, username, staffId, dutyShift, assignedGate, password } = req.body;
     const normalizedPhone = normalizePhone(phoneNumber);
 
+    const estateId = req.user?.estateId;
+    if (!estateId) return res.status(400).json({ message: "Estate context is required." });
     const generatedStaffId = staffId || 'SEC-' + Date.now().toString().slice(-4);
     const hashedPassword = await bcrypt.hash(password || 'Guard@123', 10);
 
@@ -154,6 +163,7 @@ export const createGuardAccount = async (req, res) => {
         assignedGate: assignedGate || 'Main Gate',
         password: hashedPassword,
         role: 'GUARD',
+        estateId,
         mustResetPassword: true,
       },
     });
@@ -169,6 +179,11 @@ export const createGuardAccount = async (req, res) => {
 export const updateUserAccount = async (req, res) => {
   try {
     const { fullName, email, staffId, dutyShift, assignedGate, username } = req.body;
+    const target = await prisma.user.findUnique({ where: { id: req.params.userId } });
+    if (!target) return res.status(404).json({ message: 'User not found.' });
+    if (req.user?.estateId && target.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
     const updated = await prisma.user.update({
       where: { id: req.params.userId },
       data: {
@@ -191,12 +206,36 @@ export const updateUserAccount = async (req, res) => {
 // 6. ASSIGN OR LINK RESIDENT TO HOUSE (PATCH /api/admin/users/:userId/house)
 export const assignResidentHouse = async (req, res) => {
   try {
+    const target = await prisma.user.findUnique({ where: { id: req.params.userId } });
+    if (!target) return res.status(404).json({ message: 'User not found.' });
+    if (req.user?.estateId && target.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
+
     const { houseNumber } = req.body;
-    const house = await prisma.house.upsert({
-      where: { houseNumber: houseNumber.trim() },
-      update: {},
-      create: { houseNumber: houseNumber.trim() },
+    const estateId = req.user?.estateId || target.estateId;
+    if (!estateId) return res.status(400).json({ message: "Estate context is required." });
+    const normalizedHouseNumber = houseNumber.trim();
+
+    let house = await prisma.house.findFirst({
+      where: { houseNumber: normalizedHouseNumber, estateId },
+      include: { residents: { where: { isActive: true } } },
     });
+    if (!house) {
+      house = await prisma.house.create({
+        data: {
+          estateId,
+          label: normalizedHouseNumber,
+          houseNumber: normalizedHouseNumber,
+        },
+        include: { residents: { where: { isActive: true } } },
+      });
+    }
+
+    const occupiedByOther = (house.residents || []).some((r) => r.id !== target.id);
+    if (occupiedByOther) {
+      return res.status(409).json({ message: "This house is not vacant. It is already occupied by a resident." });
+    }
 
     const updated = await prisma.user.update({
       where: { id: req.params.userId },
@@ -220,6 +259,9 @@ export const toggleUserStatus = async (req, res) => {
 
     const targetUser = await prisma.user.findUnique({ where: { id: req.params.userId } });
     if (!targetUser) return res.status(404).json({ message: 'User not found.' });
+    if (req.user?.estateId && targetUser.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
 
     if (activating && targetUser.role === 'RESIDENT' && targetUser.houseId) {
       const occupiedByOther = await prisma.user.findFirst({
@@ -260,6 +302,11 @@ export const toggleUserStatus = async (req, res) => {
 // 8. ADMIN PASSWORD RESET / FORCE RESET (POST /api/admin/users/:userId/reset-password)
 export const adminResetUserPassword = async (req, res) => {
   try {
+    const target = await prisma.user.findUnique({ where: { id: req.params.userId } });
+    if (!target) return res.status(404).json({ message: 'User not found.' });
+    if (req.user?.estateId && target.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
     const { newPassword, forceChangeOnLogin } = req.body;
     const hashedPassword = await bcrypt.hash(newPassword || 'Estate@2026', 10);
 
@@ -282,6 +329,11 @@ export const adminResetUserPassword = async (req, res) => {
 // 9. DELETE USER (DELETE /api/admin/users/:userId)
 export const deleteUser = async (req, res) => {
   try {
+    const target = await prisma.user.findUnique({ where: { id: req.params.userId } });
+    if (!target) return res.status(404).json({ message: 'User not found.' });
+    if (req.user?.estateId && target.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
     await prisma.user.delete({ where: { id: req.params.userId } });
     await logAudit(req.user.id, 'USER_DELETED', 'Deleted user ID ' + req.params.userId);
     res.json({ message: 'User deleted.' });
@@ -291,9 +343,11 @@ export const deleteUser = async (req, res) => {
 };
 
 // 10. HOUSE MANAGEMENT (GET, POST, PATCH /api/admin/houses)
-export const getAllHouses = async (_req, res) => {
+export const getAllHouses = async (req, res) => {
   try {
+    const estateId = req.user?.estateId;
     const houses = await prisma.house.findMany({
+      where: { ...(estateId ? { estateId } : {}) },
       include: {
         residents: {
           select: { id: true, fullName: true, phoneNumber: true, isActive: true },
@@ -317,10 +371,19 @@ export const getAllHouses = async (_req, res) => {
 export const createHouse = async (req, res) => {
   try {
     const { houseNumber, blockOrStreet, description } = req.body;
+    const estateId = req.user?.estateId;
+    if (!estateId) return res.status(400).json({ message: "Estate context is required." });
+    const normalizedHouseNumber = houseNumber.trim();
     const house = await prisma.house.create({
-      data: { houseNumber: houseNumber.trim(), blockOrStreet, description },
+      data: {
+        estateId,
+        label: normalizedHouseNumber,
+        houseNumber: normalizedHouseNumber,
+        blockOrStreet,
+        description,
+      },
     });
-    await logAudit(req.user.id, 'HOUSE_CREATED', 'Created house ' + house.houseNumber);
+    await logAudit(req.user.id, 'HOUSE_CREATED', 'Created house ' + (house.houseNumber || house.label));
     res.status(201).json({ message: 'House registered.', house });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -329,15 +392,20 @@ export const createHouse = async (req, res) => {
 
 export const updateHouse = async (req, res) => {
   try {
-const { houseNumber, blockOrStreet, description } = req.body;
-const house = await prisma.house.update({
-where: { id: req.params.houseId },
-data: {
-...(houseNumber && { houseNumber: houseNumber.trim() }),
-...(blockOrStreet !== undefined && { blockOrStreet }),
-...(description !== undefined && { description }),
-},
-});
+    const target = await prisma.house.findUnique({ where: { id: req.params.houseId } });
+    if (!target) return res.status(404).json({ message: 'House not found.' });
+    if (req.user?.estateId && target.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'House not found.' });
+    }
+    const { houseNumber, blockOrStreet, description } = req.body;
+    const house = await prisma.house.update({
+      where: { id: req.params.houseId },
+      data: {
+        ...(houseNumber && { houseNumber: houseNumber.trim(), label: houseNumber.trim() }),
+        ...(blockOrStreet !== undefined && { blockOrStreet }),
+        ...(description !== undefined && { description }),
+      },
+    });
 res.json({ message: 'House updated.', house });
 } catch (error) {
 res.status(500).json({ message: error.message });
@@ -347,7 +415,9 @@ res.status(500).json({ message: error.message });
 export const getAllVisitors = async (req, res) => {
 try {
 const { status, house, residentId, search } = req.query;
+const estateId = req.user?.estateId;
 const where = {};
+if (estateId) where.estateId = estateId;
 if (status) where.status = status;
 if (residentId) where.residentId = residentId;
 if (house) where.house = { houseNumber: { contains: house, mode: 'insensitive' } };
@@ -374,11 +444,16 @@ res.status(500).json({ message: error.message });
 };
 // 12. CANCEL PASS (PATCH /api/admin/passes/:id/cancel)
 export const adminCancelPass = async (req, res) => {
-try {
-const pass = await prisma.visitorPass.update({
-where: { id: req.params.id },
-data: { status: 'CANCELLED' },
-});
+  try {
+    const target = await prisma.visitorPass.findUnique({ where: { id: req.params.id } });
+    if (!target) return res.status(404).json({ message: 'Pass not found.' });
+    if (req.user?.estateId && target.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'Pass not found.' });
+    }
+    const pass = await prisma.visitorPass.update({
+      where: { id: req.params.id },
+      data: { status: 'CANCELLED' },
+    });
 await logAudit(req.user.id, 'ADMIN_PASS_CANCELLED', 'Cancelled pass ' + pass.passCode);
 res.json({ message: 'Pass cancelled.', pass });
 } catch (error) {
@@ -387,10 +462,12 @@ res.status(500).json({ message: error.message });
 };
 // 13. VISIT HISTORY & CSV EXPORT (GET /api/admin/visit-history & /export)
 export const getVisitHistory = async (req, res) => {
-try {
-const { from, to, house, phone, name, action } = req.query;
-const where = {};
-if (action) where.action = action;
+  try {
+    const { from, to, house, phone, name, action } = req.query;
+    const estateId = req.user?.estateId;
+    const where = {};
+    if (estateId) where.estateId = estateId;
+    if (action) where.action = action;
 if (from || to) {
 where.timestamp = {};
 if (from) where.timestamp.gte = new Date(from);
@@ -415,10 +492,12 @@ res.json({ count: logs.length, logs });
 res.status(500).json({ message: error.message });
 }
 };
-export const exportVisitHistoryCsv = async (_req, res) => {
-try {
-const logs = await prisma.accessLog.findMany({
-include: {
+export const exportVisitHistoryCsv = async (req, res) => {
+  try {
+    const estateId = req.user?.estateId;
+    const logs = await prisma.accessLog.findMany({
+      where: { ...(estateId ? { estateId } : {}) },
+      include: {
 pass: { include: { house: true, resident: { select: { fullName: true } } } },
 guard: { select: { fullName: true, staffId: true } },
 },
@@ -458,17 +537,18 @@ res.status(500).json({ message: error.message });
 };
 // 14. DAILY, WEEKLY & MONTHLY REPORTS (GET /api/admin/reports?period=daily|weekly|monthly)
 export const getAnalyticsReport = async (req, res) => {
-try {
-const period = req.query.period || 'daily';
-const now = new Date();
-const startDate = new Date();
-if (period === 'monthly') startDate.setDate(now.getDate() - 30);
-else if (period === 'weekly') startDate.setDate(now.getDate() - 7);
-else startDate.setHours(0, 0, 0, 0);
-const passes = await prisma.visitorPass.findMany({
-where: { createdAt: { gte: startDate } },
-include: { house: true },
-});
+  try {
+    const period = req.query.period || 'daily';
+    const now = new Date();
+    const startDate = new Date();
+    if (period === 'monthly') startDate.setDate(now.getDate() - 30);
+    else if (period === 'weekly') startDate.setDate(now.getDate() - 7);
+    else startDate.setHours(0, 0, 0, 0);
+    const estateId = req.user?.estateId;
+    const passes = await prisma.visitorPass.findMany({
+      where: { createdAt: { gte: startDate }, ...(estateId ? { estateId } : {}) },
+      include: { house: true },
+    });
 const totalVisitors = passes.length;
 const completedVisits = passes.filter((p) => p.status === 'EXITED').length;
 const rejectedVisitors = passes.filter((p) => p.status === 'REJECTED').length;
@@ -502,88 +582,119 @@ res.status(500).json({ message: error.message });
 }
 };
 // 15. BLOCKED VISITORS (ESTATE-WIDE) (GET, POST, DELETE /api/admin/blocked-visitors)
-export const getEstateBlockedVisitors = async (_req, res) => {
-try {
-const list = await prisma.blockedVisitor.findMany({
-where: { scope: 'ESTATE' },
-orderBy: { createdAt: 'desc' },
-});
+export const getEstateBlockedVisitors = async (req, res) => {
+  try {
+    const estateId = req.user?.estateId;
+    const list = await prisma.blockedVisitor.findMany({
+      where: { scope: 'ESTATE', ...(estateId ? { estateId } : {}) },
+      orderBy: { createdAt: 'desc' },
+    });
 res.json({ count: list.length, blockedVisitors: list });
 } catch (error) {
 res.status(500).json({ message: error.message });
 }
 };
 export const blockVisitorEstateWide = async (req, res) => {
-try {
-const { fullName, phoneNumber, reason } = req.body;
-const blocked = await prisma.blockedVisitor.create({
-data: {
-fullName,
-phoneNumber: normalizePhone(phoneNumber),
-reason,
-scope: 'ESTATE',
-},
-});
-await logAudit(req.user.id, 'VISITOR_BLOCKED_ESTATE', 'Blocked ' + fullName + ' (' + phoneNumber + ')');
-res.status(201).json({ message: 'Visitor blocked estate-wide.', blockedVisitor: blocked });
-} catch (error) {
-res.status(500).json({ message: error.message });
-}
+  try {
+    const { fullName, phoneNumber, reason } = req.body;
+    const estateId = req.user?.estateId;
+    if (!estateId) return res.status(400).json({ message: "Estate context is required." });
+    const normalizedPhone = normalizePhone(phoneNumber);
+    const blocked = await prisma.blockedVisitor.create({
+      data: {
+        estateId,
+        fullName,
+        phoneNumber: normalizedPhone,
+        normalizedPhone,
+        scope: 'ESTATE',
+        scopeKey: `${estateId}:ESTATE:${normalizedPhone}`,
+        reason: reason || 'Blocked by admin',
+        blockedById: req.user.id,
+      },
+    });
+    await logAudit(req.user.id, 'VISITOR_BLOCKED_ESTATE', 'Blocked ' + fullName + ' (' + phoneNumber + ')');
+    res.status(201).json({ message: 'Visitor blocked estate-wide.', blockedVisitor: blocked });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
 };
 export const unblockEstateVisitor = async (req, res) => {
-try {
-await prisma.blockedVisitor.delete({ where: { id: req.params.id } });
-res.json({ message: 'Visitor unblocked.' });
+  try {
+    const target = await prisma.blockedVisitor.findUnique({ where: { id: req.params.id } });
+    if (!target) return res.status(404).json({ message: 'Blocked visitor not found.' });
+    if (req.user?.estateId && target.estateId !== req.user.estateId) {
+      return res.status(404).json({ message: 'Blocked visitor not found.' });
+    }
+    await prisma.blockedVisitor.delete({ where: { id: req.params.id } });
+    res.json({ message: 'Visitor unblocked.' });
 } catch (error) {
 res.status(500).json({ message: error.message });
 }
 };
 // 16. AUDIT LOGS (GET /api/admin/audit-logs)
-export const getAuditLogs = async (_req, res) => {
-try {
-const logs = await prisma.auditLog.findMany({
-include: { actor: { select: { fullName: true, role: true, staffId: true } } },
-orderBy: { createdAt: 'desc' },
-take: 200,
-});
+export const getAuditLogs = async (req, res) => {
+  try {
+    const estateId = req.user?.estateId;
+    const logs = await prisma.auditLog.findMany({
+      where: { ...(estateId ? { estateId } : {}) },
+      include: { actor: { select: { fullName: true, role: true, staffId: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
 res.json({ count: logs.length, logs });
 } catch (error) {
 res.status(500).json({ message: error.message });
 }
 };
 // 17. ESTATE SETTINGS (GET & PUT /api/admin/settings)
-export const getEstateSettings = async (_req, res) => {
-try {
-let estate = await prisma.estate.findFirst();
-if (!estate) {
-estate = await prisma.estate.create({ data: {} });
-}
-res.json({ settings: estate });
-} catch (error) {
-res.status(500).json({ message: error.message });
-}
+export const getEstateSettings = async (req, res) => {
+  try {
+    const estateId = req.user?.estateId;
+    if (!estateId) return res.status(400).json({ message: "Estate context is required." });
+    const estate = await prisma.estate.findUnique({ where: { id: estateId } });
+    if (!estate) return res.status(404).json({ message: "Estate not found." });
+    res.json({ settings: estate });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
 };
+
 export const updateEstateSettings = async (req, res) => {
-try {
-const { estateName, passExpiryHours, requireResidentApprovalAtGate, estateRules } = req.body;
-let estate = await prisma.estate.findFirst();
-if (!estate) {
-estate = await prisma.estate.create({ data: {} });
-}
-const updated = await prisma.estate.update({
-where: { id: estate.id },
-data: {
-...(estateName !== undefined && { name: estateName }),
-...(passExpiryHours !== undefined && { passExpiryHours: Number(passExpiryHours) }),
-...(requireResidentApprovalAtGate !== undefined && {
-requireResidentApprovalAtGate: Boolean(requireResidentApprovalAtGate),
-}),
-...(estateRules !== undefined && { estateRules }),
-},
-});
-await logAudit(req.user.id, 'SETTINGS_UPDATED', 'Updated estate settings');
-res.json({ message: 'Estate settings updated.', settings: updated });
-} catch (error) {
-res.status(500).json({ message: error.message });
-}
+  try {
+    const { estateName, passExpiryHours, requireResidentApprovalAtGate, estateRules } = req.body;
+    const estateId = req.user?.estateId;
+    if (!estateId) return res.status(400).json({ message: "Estate context is required." });
+    const estate = await prisma.estate.findUnique({ where: { id: estateId } });
+    if (!estate) return res.status(404).json({ message: "Estate not found." });
+
+    if (estateName !== undefined) {
+      await prisma.estate.update({ where: { id: estate.id }, data: { name: estateName } });
+    }
+
+    const settings = await prisma.estateSetting.upsert({
+      where: { estateId: estate.id },
+      update: {
+        ...(estateName !== undefined && { estateName }),
+        ...(passExpiryHours !== undefined && { passExpiryHours: Number(passExpiryHours) }),
+        ...(requireResidentApprovalAtGate !== undefined && {
+          requireResidentApprovalAtGate: Boolean(requireResidentApprovalAtGate),
+        }),
+        ...(estateRules !== undefined && { estateRules }),
+      },
+      create: {
+        estateId: estate.id,
+        estateName: estateName ?? estate.name,
+        ...(passExpiryHours !== undefined && { passExpiryHours: Number(passExpiryHours) }),
+        ...(requireResidentApprovalAtGate !== undefined && {
+          requireResidentApprovalAtGate: Boolean(requireResidentApprovalAtGate),
+        }),
+        ...(estateRules !== undefined && { estateRules }),
+      },
+    });
+
+    await logAudit(req.user.id, "SETTINGS_UPDATED", "Updated estate settings");
+    res.json({ message: "Estate settings updated.", settings });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
 };
