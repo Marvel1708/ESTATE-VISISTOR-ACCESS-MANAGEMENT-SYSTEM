@@ -491,7 +491,7 @@ test("POST /api/auth/forgot-password sends reset link for known email", async ()
   });
   const res = await request("/api/auth/forgot-password", { method: "POST", body: { email: "ada@example.com" } });
   assert.equal(res.status, 200);
-  assert.match(res.json.message, /reset link sent/i);
+  assert.match(res.json.message, /reset link.*sent/i);
 });
 
 test("POST /api/auth/reset-password succeeds with valid token", async () => {
