@@ -5,37 +5,49 @@ export const protect = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ message: 'Not authorized. No token provided.' });
+      return res.status(401).json({ message: 'Not authorized, token missing.' });
     }
 
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
     const user = await prisma.user.findUnique({
-      where: { id: decoded.id },
-      include: { estate: true },
+      where: { id: decoded.id || decoded.sub },
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        phoneNumber: true,
+        role: true,
+        isActive: true,
+        estateId: true,
+        houseId: true,
+        assignedGate: true,
+      },
     });
-    if (!user) {
-      return res.status(401).json({ message: 'User no longer exists.' });
+
+    if (!user || !user.isActive) {
+      return res.status(401).json({ message: 'Account not found or deactivated.' });
     }
-    if (!user.isActive) {
-      return res.status(403).json({ message: 'Account is deactivated. Contact Management.' });
-    }
-    if (user.estate && !user.estate.isActive && user.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ message: 'This estate subscription is currently suspended.' });
+
+    if (user.role !== 'SUPER_ADMIN' && !user.estateId) {
+      return res.status(403).json({ message: 'User is not assigned to any estate.' });
     }
 
     req.user = user;
     next();
-  } catch (_error) {
-    return res.status(401).json({ message: 'Invalid or expired token.' });
+  } catch (error) {
+    res.status(401).json({ message: 'Not authorized, invalid or expired token.' });
   }
 };
 
-export const authorize = (...roles) => (req, res, next) => {
-  if (!req.user || !roles.includes(req.user.role)) {
-    return res.status(403).json({ message: 'Access denied for role: ' + (req.user?.role || 'NONE') });
-  }
-  next();
+export const requireRole = (...roles) => {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied for role: ' + (req.user?.role || 'NONE') });
+    }
+    next();
+  };
 };
 
+export const authorize = requireRole;
