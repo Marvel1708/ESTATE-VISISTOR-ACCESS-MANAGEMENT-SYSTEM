@@ -24,7 +24,7 @@ const router = express.Router();
  * @swagger
  * tags:
  *   - name: Authentication
- *     description: Multi-estate registration, login, and Gmail password reset
+ *     description: Multi-estate registration, login, and Gmail link + 6-digit OTP password reset
  */
 
 /**
@@ -139,7 +139,7 @@ router.post('/register/admin', validateRegister, registerAdmin);
  * @swagger
  * /api/auth/login:
  *   post:
- *     summary: Login with email, phone number, or guard username
+ *     summary: Login with email or phone number
  *     tags: [Authentication]
  *     security: []
  *     requestBody:
@@ -164,7 +164,7 @@ router.post('/login', validateLogin, login);
  * @swagger
  * /api/auth/forgot-password:
  *   post:
- *     summary: Send password reset link to user Gmail
+ *     summary: Send password reset link (Web) and 6-digit OTP code (Mobile) to user Gmail
  *     tags: [Authentication]
  *     security: []
  *     requestBody:
@@ -179,17 +179,16 @@ router.post('/login', validateLogin, login);
  *                 type: string
  *     responses:
  *       200:
- *         description: Reset link sent to email
+ *         description: Reset link and 6-digit OTP sent to Gmail
  */
 router.post('/forgot-password', sendOtp);
 router.post('/otp/send', sendOtp);
-router.post('/otp/verify', verifyOtp);
 
 /**
  * @swagger
- * /api/auth/reset-password:
+ * /api/auth/otp/verify:
  *   post:
- *     summary: Reset password using email reset token and confirmPassword
+ *     summary: Verify Web reset link token OR Mobile email + 6-digit otpCode
  *     tags: [Authentication]
  *     security: []
  *     requestBody:
@@ -198,10 +197,46 @@ router.post('/otp/verify', verifyOtp);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [token, newPassword, confirmPassword]
  *             properties:
  *               token:
  *                 type: string
+ *                 description: Reset link token (for Web)
+ *               email:
+ *                 type: string
+ *                 description: User Gmail address (for Mobile OTP)
+ *               otpCode:
+ *                 type: string
+ *                 description: 6-digit verification code sent to Gmail (for Mobile)
+ *     responses:
+ *       200:
+ *         description: Reset link or OTP code verified
+ */
+router.post('/otp/verify', verifyOtp);
+
+/**
+ * @swagger
+ * /api/auth/reset-password:
+ *   post:
+ *     summary: Reset password using Web token OR Mobile email + 6-digit otpCode
+ *     tags: [Authentication]
+ *     security: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [newPassword, confirmPassword]
+ *             properties:
+ *               token:
+ *                 type: string
+ *                 description: Reset link token (Web)
+ *               email:
+ *                 type: string
+ *                 description: User Gmail address (Mobile)
+ *               otpCode:
+ *                 type: string
+ *                 description: 6-digit OTP code from Gmail (Mobile)
  *               newPassword:
  *                 type: string
  *               confirmPassword:
@@ -240,6 +275,7 @@ router.post('/reset-password/:token', validateResetPassword, resetPassword);
 router.patch('/change-password', protect, validateChangePassword, changePassword);
 
 export default router;
+
 
 
 

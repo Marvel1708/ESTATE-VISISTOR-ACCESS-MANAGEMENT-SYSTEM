@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import prisma from '../config/db.js';
@@ -9,14 +10,18 @@ export const getPublicEstates = async (_req, res) => {
   try {
     const estates = await prisma.estate.findMany({
       where: { isActive: true },
-      select: { id: true, name: true, address: true },
+      select: { name: true },
       orderBy: { name: 'asc' },
     });
-    res.json({ count: estates.length, estates });
+    res.json({
+      count: estates.length,
+      estates: estates.map((e) => e.name),
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
+
 
 export const registerSuperAdmin = async (req, res) => {
   try {
@@ -255,61 +260,102 @@ export const sendOtp = async (req, res) => {
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user) return res.status(404).json({ message: 'No account found with this email address.' });
 
+    const otpCode = crypto.randomInt(100000, 999999).toString();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    await prisma.otpCode.create({ data: { email: user.email, code: otpCode, expiresAt } });
+
     const resetToken = jwt.sign(
       { userId: user.id, email: user.email, purpose: 'PASSWORD_RESET' },
       process.env.JWT_SECRET,
       { expiresIn: '10m' }
     );
 
-    await sendResetPasswordEmail(user.email, resetToken);
+    await sendResetPasswordEmail(user.email, resetToken, otpCode);
 
     res.json({
-      message: 'Password reset link sent to ' + user.email + '.',
+      message: 'Password reset link and 6-digit code sent to ' + user.email + '.',
       token: resetToken,
+      otpCode,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
+
 export const verifyOtp = async (req, res) => {
   try {
     const token = req.body.token || req.params.token;
-    if (!token) return res.status(400).json({ message: 'Reset token is required.' });
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    if (decoded.purpose !== 'PASSWORD_RESET') {
-      return res.status(400).json({ message: 'Invalid reset token.' });
+    if (token) {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded.purpose !== 'PASSWORD_RESET') {
+        return res.status(400).json({ message: 'Invalid reset token.' });
+      }
+      return res.json({ message: 'Reset link verified.' });
     }
-    res.json({ message: 'Reset link verified.' });
+
+    const email = req.body.email?.trim().toLowerCase();
+    const otpCode = req.body.otpCode?.toString().trim();
+    if (!email || !otpCode) {
+      return res.status(400).json({ message: 'Provide either token OR email and 6-digit otpCode.' });
+    }
+
+    const record = await prisma.otpCode.findFirst({
+      where: { email, code: otpCode, used: false, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!record) return res.status(400).json({ message: 'Invalid or expired OTP code.' });
+
+    res.json({ message: 'OTP code verified.' });
   } catch (_error) {
-    res.status(400).json({ message: 'Invalid or expired reset link.' });
+    res.status(400).json({ message: 'Invalid or expired reset link or OTP code.' });
   }
 };
 
 export const resetPassword = async (req, res) => {
   try {
     const token = req.body.token || req.params.token;
-    const { newPassword } = req.body;
-
-    if (!token) return res.status(400).json({ message: 'Reset token is required.' });
-
-    let decoded;
-    try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET);
-    } catch (_err) {
-      return res.status(400).json({ message: 'Invalid or expired password reset link.' });
-    }
-
-    if (decoded.purpose !== 'PASSWORD_RESET') {
-      return res.status(400).json({ message: 'Invalid reset token.' });
-    }
-
+    const { email, otpCode, newPassword } = req.body;
     const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await prisma.user.update({
-      where: { id: decoded.userId },
-      data: { password: hashedPassword, mustResetPassword: false },
+
+    // Web flow: Reset via link token
+    if (token) {
+      let decoded;
+      try {
+        decoded = jwt.verify(token, process.env.JWT_SECRET);
+      } catch (_err) {
+        return res.status(400).json({ message: 'Invalid or expired password reset link.' });
+      }
+      if (decoded.purpose !== 'PASSWORD_RESET') {
+        return res.status(400).json({ message: 'Invalid reset token.' });
+      }
+
+      await prisma.user.update({
+        where: { id: decoded.userId },
+        data: { password: hashedPassword, mustResetPassword: false },
+      });
+
+      return res.json({ message: 'Password reset successful!' });
+    }
+// Mobile flow: Reset via email + 6-digit otpCode
+    const normalizedEmail = email?.trim().toLowerCase();
+    if (!normalizedEmail || !otpCode) {
+      return res.status(400).json({ message: 'Provide either reset link token OR email + otpCode.' });
+    }
+
+    const record = await prisma.otpCode.findFirst({
+      where: { email: normalizedEmail, code: otpCode.toString().trim(), used: false, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
     });
+    if (!record) return res.status(400).json({ message: 'Invalid or expired OTP code.' });
+
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { email: normalizedEmail },
+        data: { password: hashedPassword, mustResetPassword: false },
+      }),
+      prisma.otpCode.update({ where: { id: record.id }, data: { used: true } }),
+    ]);
 
     res.json({ message: 'Password reset successful!' });
   } catch (error) {

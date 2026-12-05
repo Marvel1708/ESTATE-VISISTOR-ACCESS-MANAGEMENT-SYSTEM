@@ -3,14 +3,20 @@ import { body, validationResult } from 'express-validator';
 const validate = (req, res, next) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
+    const allMessages = errors
+      .array()
+      .map((err) => err.msg)
+      .join(' ');
     return res.status(400).json({
       status: 'error',
-      message: errors.array()[0].msg,
+      message: allMessages,
       errors: errors.array(),
     });
   }
   next();
 };
+
+
 
 export const validateRegister = [
   body('fullName').trim().isLength({ min: 2 }).withMessage('Full name must be at least 2 characters.'),
