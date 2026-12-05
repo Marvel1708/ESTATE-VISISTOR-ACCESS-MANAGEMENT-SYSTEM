@@ -36,7 +36,7 @@ export const createEstate = async (req, res) => {
 
     const code = (estateCode || 'EST-' + crypto.randomBytes(3).toString('hex')).trim().toUpperCase();
     const estate = await prisma.estate.create({
-      data: { name: name.trim(), estateCode: code, address: address?.trim() || null },
+      data: { name: name.trim(), code, estateCode: code, address: address?.trim() || null },
     });
 
     res.status(201).json({
@@ -60,3 +60,4 @@ export const toggleEstateStatus = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+

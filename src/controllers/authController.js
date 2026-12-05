@@ -10,18 +10,14 @@ export const getPublicEstates = async (_req, res) => {
   try {
     const estates = await prisma.estate.findMany({
       where: { isActive: true },
-      select: { name: true },
+      select: { id: true, name: true, address: true },
       orderBy: { name: 'asc' },
     });
-    res.json({
-      count: estates.length,
-      estates: estates.map((e) => e.name),
-    });
+    res.json({ count: estates.length, estates });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
-
 
 export const registerSuperAdmin = async (req, res) => {
   try {
@@ -165,7 +161,7 @@ const register = async (req, res) => {
       estate: {
         id: user.estate.id,
         name: user.estate.name,
-        ...(user.role === 'ADMIN' && { estateCode: user.estate.estateCode }),
+        ...(user.role === 'ADMIN' && { estateCode: user.estate.estateCode || user.estate.code }),
       },
       user: {
         id: user.id,
@@ -231,7 +227,7 @@ export const login = async (req, res) => {
         ? {
             id: user.estate.id,
             name: user.estate.name,
-            ...(user.role === 'ADMIN' && { estateCode: user.estate.estateCode }),
+            ...(user.role === 'ADMIN' && { estateCode: user.estate.estateCode || user.estate.code }),
           }
         : null,
       user: {
@@ -275,13 +271,11 @@ export const sendOtp = async (req, res) => {
     res.json({
       message: 'Password reset link and 6-digit code sent to ' + user.email + '.',
       token: resetToken,
-      otpCode,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
-
 
 export const verifyOtp = async (req, res) => {
   try {
@@ -337,7 +331,8 @@ export const resetPassword = async (req, res) => {
 
       return res.json({ message: 'Password reset successful!' });
     }
-// Mobile flow: Reset via email + 6-digit otpCode
+
+    // Mobile flow: Reset via email + 6-digit otpCode
     const normalizedEmail = email?.trim().toLowerCase();
     if (!normalizedEmail || !otpCode) {
       return res.status(400).json({ message: 'Provide either reset link token OR email + otpCode.' });
@@ -366,7 +361,9 @@ export const resetPassword = async (req, res) => {
 export const changePassword = async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
-    const isValid = await bcrypt.compare(currentPassword, req.user.password);
+    const user = await prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, password: true } });
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+    const isValid = await bcrypt.compare(currentPassword, user.password);
     if (!isValid) return res.status(401).json({ message: 'Current password is incorrect.' });
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
@@ -380,3 +377,7 @@ export const changePassword = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+
+
+

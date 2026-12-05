@@ -1,41 +1,66 @@
-import jwt from 'jsonwebtoken';
-import prisma from '../config/db.js';
+import jwt from "jsonwebtoken";
+import prisma from "../config/db.js";
+import { env } from "../config/env.js";
+import { ApiError, asyncHandler } from "../utils/errors.js";
 
-export const protect = async (req, res, next) => {
+export function verifyToken(token) {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ message: 'Not authorized. No token provided.' });
-    }
-
-    const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.id },
-      include: { estate: true },
-    });
-    if (!user) {
-      return res.status(401).json({ message: 'User no longer exists.' });
-    }
-    if (!user.isActive) {
-      return res.status(403).json({ message: 'Account is deactivated. Contact Management.' });
-    }
-    if (user.estate && !user.estate.isActive && user.role !== 'SUPER_ADMIN') {
-      return res.status(403).json({ message: 'This estate subscription is currently suspended.' });
-    }
-
-    req.user = user;
-    next();
-  } catch (_error) {
-    return res.status(401).json({ message: 'Invalid or expired token.' });
+    return jwt.verify(token, env.jwtSecret);
+  } catch {
+    throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired token.");
   }
-};
+}
 
-export const authorize = (...roles) => (req, res, next) => {
+export const protect = asyncHandler(async (req, _res, next) => {
+  const authorization = req.headers.authorization || "";
+  const [scheme, token] = authorization.split(" ");
+
+  if (scheme !== "Bearer" || !token) {
+    throw new ApiError(401, "UNAUTHORIZED", "Bearer token is required.");
+  }
+
+  const payload = verifyToken(token);
+  const userId = payload.sub || payload.id;
+
+  if (!userId) {
+    throw new ApiError(401, "UNAUTHORIZED", "Token has no subject.");
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      estateId: true,
+      houseId: true,
+      fullName: true,
+      phoneNumber: true,
+      email: true,
+      role: true,
+      isActive: true,
+      estate: { select: { isActive: true } },
+    },
+  });
+
+  if (!user || !user.isActive) {
+    throw new ApiError(401, "UNAUTHORIZED", "User is inactive or no longer exists.");
+  }
+
+  if (user.estate && !user.estate.isActive && user.role !== "SUPER_ADMIN") {
+    throw new ApiError(403, "FORBIDDEN", "This estate subscription is currently suspended.");
+  }
+
+  req.user = user;
+  req.tokenPayload = payload;
+  next();
+});
+
+export const requireRole = (...roles) => (req, _res, next) => {
   if (!req.user || !roles.includes(req.user.role)) {
-    return res.status(403).json({ message: 'Access denied for role: ' + (req.user?.role || 'NONE') });
+    throw new ApiError(403, "FORBIDDEN", "You do not have access to this resource.");
   }
+
   next();
 };
 
+// Backward-compatible alias for routes merged from main.
+export const authorize = requireRole;
