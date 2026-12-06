@@ -380,3 +380,61 @@ export const changePassword = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+export const updateProfile = async (req, res) => {
+  try {
+    const { fullName, phoneNumber, email } = req.body;
+    const data = {};
+
+    if (fullName && fullName.trim()) {
+      data.fullName = fullName.trim();
+    }
+
+    if (phoneNumber && phoneNumber.trim()) {
+      const normalizedPhone = normalizePhone(phoneNumber);
+      const existingPhone = await prisma.user.findFirst({
+        where: { phoneNumber: normalizedPhone, id: { not: req.user.id } },
+      });
+      if (existingPhone) {
+        return res.status(409).json({ message: 'Phone number is already in use.' });
+      }
+      data.phoneNumber = normalizedPhone;
+    }
+
+    if (email && email.trim()) {
+      const normalizedEmail = email.trim().toLowerCase();
+      const existingEmail = await prisma.user.findFirst({
+        where: { email: normalizedEmail, id: { not: req.user.id } },
+      });
+      if (existingEmail) {
+        return res.status(409).json({ message: 'Email address is already in use.' });
+      }
+      data.email = normalizedEmail;
+    }
+
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({ message: 'Provide at least one field (fullName, phoneNumber, or email) to update.' });
+    }
+
+    const updatedUser = await prisma.user.update({
+      where: { id: req.user.id },
+      data,
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        phoneNumber: true,
+        role: true,
+        estateId: true,
+        houseId: true,
+      },
+    });
+
+    res.json({
+      message: 'Profile updated successfully.',
+      user: updatedUser,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};

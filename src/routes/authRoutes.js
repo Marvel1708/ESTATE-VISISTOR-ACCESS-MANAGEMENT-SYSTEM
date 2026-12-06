@@ -5,10 +5,12 @@ import {
   registerResident,
   registerAdmin,
   login,
+  updateProfile,
   sendOtp,
   verifyOtp,
   resetPassword,
   changePassword,
+  
 } from '../controllers/authController.js';
 import {
   validateRegister,
@@ -273,6 +275,71 @@ router.post('/reset-password/:token', validateResetPassword, resetPassword);
  *         description: Password changed
  */
 router.patch('/change-password', protect, validateChangePassword, changePassword);
+
+/**
+ * @swagger
+ * /api/auth/me:
+ *   patch:
+ *     summary: Update logged-in user's profile (works for all roles)
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               fullName:
+ *                 type: string
+ *                 example: Tunde Bakare
+ *               phoneNumber:
+ *                 type: string
+ *                 example: "08012345678"
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: tunde@example.com
+ *     responses:
+ *       200:
+ *         description: Profile updated successfully
+ *       400:
+ *         description: No valid profile fields provided
+ *       401:
+ *         description: Unauthorized
+ *       409:
+ *         description: Phone number or email already in use
+ *
+ * /api/auth/profile:
+ *   patch:
+ *     summary: Alias for PATCH /api/auth/me to update user profile
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               fullName:
+ *                 type: string
+ *               phoneNumber:
+ *                 type: string
+ *               email:
+ *                 type: string
+ *                 format: email
+ *     responses:
+ *       200:
+ *         description: Profile updated successfully
+ *       409:
+ *         description: Phone number or email already in use
+ */
+router.patch('/me', protect, updateProfile);
+router.patch('/profile', protect, updateProfile);
+
 
 export default router;
 
