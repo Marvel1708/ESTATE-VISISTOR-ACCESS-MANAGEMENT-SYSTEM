@@ -270,10 +270,11 @@ export const sendOtp = async (req, res) => {
       { expiresIn: '10m' }
     );
 
-    await sendResetPasswordEmail(user.email, resetToken, otpCode);
+    const emailStatus = await sendResetPasswordEmail(user.email, resetToken, otpCode);
 
     res.json({
       message: 'Password reset link and 6-digit code sent to ' + user.email + '.',
+      emailStatus,
       token: resetToken,
       otpCode,
     });
@@ -281,6 +282,7 @@ export const sendOtp = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
 
 
 export const verifyOtp = async (req, res) => {

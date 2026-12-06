@@ -3,7 +3,8 @@ import nodemailer from 'nodemailer';
 export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
   const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
   const resetLink = `${baseUrl}/new-password.html?token=${resetToken}`;
-  const senderEmail = process.env.EMAIL_USER;
+  const senderEmail = process.env.EMAIL_USER?.trim();
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
 
   const htmlContent = `
     <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 10px;">
@@ -16,13 +17,12 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
     </div>
   `;
 
-  // 1. Primary: Brevo HTTPS API (works on Render free tier over port 443)
-  if (process.env.BREVO_API_KEY && senderEmail) {
+  if (brevoKey && senderEmail) {
     try {
       const response = await fetch('https://brevo.com', {
         method: 'POST',
         headers: {
-          'api-key': process.env.BREVO_API_KEY,
+          'api-key': brevoKey,
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
@@ -34,39 +34,25 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
         }),
       });
 
-      if (response.ok) return true;
-      const errData = await response.json();
-      console.error('Brevo API error:', errData);
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        return { sent: true, provider: 'brevo', messageId: data.messageId };
+      }
+      console.error('Brevo API rejected email:', response.status, data);
+      return { sent: false, provider: 'brevo', error: data.message || JSON.stringify(data) };
     } catch (err) {
-      console.error('Brevo HTTP delivery failed:', err.message);
+      console.error('Brevo HTTP error:', err.message);
+      return { sent: false, provider: 'brevo', error: err.message };
     }
   }
 
-  // 2. Fallback: Gmail SMTP (for local development)
-  try {
-    if (!senderEmail || !process.env.EMAIL_PASS) return false;
-    const transporter = nodemailer.createTransport({
-      host: process.env.EMAIL_HOST || 'https://gmail.com',
-      port: Number(process.env.EMAIL_PORT) || 587,
-      secure: Number(process.env.EMAIL_PORT) === 465,
-      auth: { user: senderEmail, pass: process.env.EMAIL_PASS },
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
-    });
-
-    await transporter.sendMail({
-      from: `"EstateGate Security" <${senderEmail}>`,
-      to: toEmail,
-      subject: 'Reset Your EstateGate Password',
-      html: htmlContent,
-    });
-    return true;
-  } catch (error) {
-    console.error('SMTP email delivery failed:', error.message);
-    return false;
-  }
+  return {
+    sent: false,
+    provider: 'none',
+    error: `Missing env vars on server (BREVO_API_KEY=${Boolean(brevoKey)}, EMAIL_USER=${Boolean(senderEmail)})`,
+  };
 };
+
 
 
 
