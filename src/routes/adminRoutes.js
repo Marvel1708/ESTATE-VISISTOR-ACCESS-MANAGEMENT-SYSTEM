@@ -23,6 +23,7 @@ import {
   getAuditLogs,
   getEstateSettings,
   updateEstateSettings,
+  getInsideVisitors,
 } from '../controllers/adminController.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 
@@ -356,6 +357,26 @@ router.post('/blocked-visitors', blockVisitorEstateWide);
 router.delete('/blocked-visitors/:id', unblockEstateVisitor);
 router.get('/settings', getEstateSettings);
 router.put('/settings', updateEstateSettings);
+
+
+
+/**
+ * @swagger
+ * /api/admin/inside-visitors:
+ *   get:
+ *     summary: Get all visitors currently inside the estate (Admin)
+ *     tags: [Admin]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: List of visitors currently inside the estate
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Forbidden (Admin role required)
+ */
+router.get('/inside-visitors', getInsideVisitors);
 
 export default router;
 

@@ -627,3 +627,40 @@ export const updateEstateSettings = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+export const getInsideVisitors = async (req, res) => {
+  try {
+    const insidePasses = await prisma.visitorPass.findMany({
+      where: {
+        estateId: req.user.estateId,
+        status: { in: ['INSIDE', 'EXIT_REQUESTED'] },
+      },
+      include: {
+        house: {
+          select: {
+            id: true,
+            houseNumber: true,
+            streetName: true,
+          },
+        },
+        resident: {
+          select: {
+            id: true,
+            fullName: true,
+            phoneNumber: true,
+          },
+        },
+      },
+      orderBy: {
+        updatedAt: 'desc',
+      },
+    });
+
+    res.json({
+      count: insidePasses.length,
+      visitors: insidePasses,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
