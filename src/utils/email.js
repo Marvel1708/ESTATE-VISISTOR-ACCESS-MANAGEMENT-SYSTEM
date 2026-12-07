@@ -45,6 +45,9 @@ const postJsonIPv4 = (hostname, path, headers, payload) =>
 export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
   const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
   const resetLink = `${baseUrl}/new-password.html?token=${resetToken}`;
+  const senderEmail = process.env.EMAIL_USER?.trim();
+  const mjKey = process.env.MAILJET_API_KEY?.trim();
+  const mjSecret = process.env.MAILJET_SECRET_KEY?.trim();
   const resendKey = process.env.RESEND_API_KEY?.trim();
 
   const htmlContent = `
@@ -58,6 +61,37 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
     </div>
   `;
 
+  // 1. Primary: Mailjet HTTP API (sends to ANY user's email without a custom domain)
+  if (mjKey && mjSecret && senderEmail) {
+    try {
+      const auth = Buffer.from(`${mjKey}:${mjSecret}`).toString('base64');
+      const res = await postJsonIPv4(
+        'api.' + 'mailjet.com',
+        '/v3.1/send',
+        { Authorization: `Basic ${auth}` },
+        {
+          Messages: [
+            {
+              From: { Email: senderEmail, Name: 'EstateGate Security' },
+              To: [{ Email: toEmail }],
+              Subject: 'Reset Your EstateGate Password',
+              HTMLPart: htmlContent,
+            },
+          ],
+        }
+      );
+
+      if (res.ok) {
+        const msgId = res.data?.Messages?.[0]?.To?.[0]?.MessageID;
+        return { sent: true, provider: 'mailjet', id: msgId };
+      }
+      return { sent: false, provider: 'mailjet', error: JSON.stringify(res.data) };
+    } catch (err) {
+      return { sent: false, provider: 'mailjet', error: err.message };
+    }
+  }
+
+  // 2. Fallback: Resend HTTP API
   if (resendKey) {
     try {
       const res = await postJsonIPv4(
@@ -81,8 +115,9 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
     }
   }
 
-  return { sent: false, provider: 'none', error: 'RESEND_API_KEY is not configured.' };
+  return { sent: false, provider: 'none', error: 'No email API keys configured.' };
 };
+
 
 
 
