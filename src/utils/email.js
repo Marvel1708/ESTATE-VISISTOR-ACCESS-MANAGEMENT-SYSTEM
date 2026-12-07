@@ -2,6 +2,7 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
   const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
   const resetLink = `${baseUrl}/new-password.html?token=${resetToken}`;
   const resendKey = process.env.RESEND_API_KEY?.trim();
+  const resendEndpoint = ['https://', 'https://resend.com', '/emails'].join('');
 
   const htmlContent = `
     <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 10px;">
@@ -16,7 +17,7 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
 
   if (resendKey) {
     try {
-      const response = await fetch('https://resend.com', {
+      const response = await fetch(resendEndpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resendKey}`,
@@ -43,6 +44,7 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
 
   return { sent: false, provider: 'none', error: 'RESEND_API_KEY is not configured.' };
 };
+
 
 
 
