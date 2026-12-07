@@ -61,7 +61,7 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
   if (resendKey) {
     try {
       const res = await postJsonIPv4(
-        'https://resend.com',
+        'api.' + 'resend.com',
         '/emails',
         { Authorization: `Bearer ${resendKey}` },
         {
