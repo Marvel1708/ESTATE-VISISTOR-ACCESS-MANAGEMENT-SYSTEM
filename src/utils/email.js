@@ -1,8 +1,51 @@
+import https from 'https';
+
+const postJsonIPv4 = (hostname, path, headers, payload) =>
+  new Promise((resolve, reject) => {
+    const body = JSON.stringify(payload);
+    const req = https.request(
+      {
+        hostname,
+        port: 443,
+        path,
+        method: 'POST',
+        family: 4,
+        timeout: 10000,
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          let data = {};
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            data = { raw };
+          }
+          resolve({ status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300, data });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Request timed out after 10s'));
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+
 export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
   const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
   const resetLink = `${baseUrl}/new-password.html?token=${resetToken}`;
   const resendKey = process.env.RESEND_API_KEY?.trim();
-  const resendEndpoint = ['https://', 'https://resend.com', '/emails'].join('');
 
   const htmlContent = `
     <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 10px;">
@@ -17,26 +60,22 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
 
   if (resendKey) {
     try {
-      const response = await fetch(resendEndpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      const res = await postJsonIPv4(
+        'https://resend.com',
+        '/emails',
+        { Authorization: `Bearer ${resendKey}` },
+        {
           from: 'EstateGate Security <onboarding@resend.dev>',
           to: [toEmail],
           subject: 'Reset Your EstateGate Password',
           html: htmlContent,
-        }),
-      });
+        }
+      );
 
-      const data = await response.json().catch(() => ({}));
-      if (response.ok) {
-        return { sent: true, provider: 'resend', id: data.id };
+      if (res.ok) {
+        return { sent: true, provider: 'resend', id: res.data.id };
       }
-      console.error('Resend API error:', response.status, data);
-      return { sent: false, provider: 'resend', error: data.message || JSON.stringify(data) };
+      return { sent: false, provider: 'resend', error: res.data.message || JSON.stringify(res.data) };
     } catch (err) {
       return { sent: false, provider: 'resend', error: err.message };
     }
@@ -44,6 +83,7 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
 
   return { sent: false, provider: 'none', error: 'RESEND_API_KEY is not configured.' };
 };
+
 
 
 
