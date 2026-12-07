@@ -1,10 +1,7 @@
-import nodemailer from 'nodemailer';
-
 export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
   const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
   const resetLink = `${baseUrl}/new-password.html?token=${resetToken}`;
-  const senderEmail = process.env.EMAIL_USER?.trim();
-  const brevoKey = process.env.BREVO_API_KEY?.trim();
+  const resendKey = process.env.RESEND_API_KEY?.trim();
 
   const htmlContent = `
     <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 10px;">
@@ -17,42 +14,35 @@ export const sendResetPasswordEmail = async (toEmail, resetToken, otpCode) => {
     </div>
   `;
 
-  if (brevoKey && senderEmail) {
+  if (resendKey) {
     try {
-      const response = await fetch('https://brevo.com', {
+      const response = await fetch('https://resend.com', {
         method: 'POST',
         headers: {
-          'api-key': brevoKey,
+          Authorization: `Bearer ${resendKey}`,
           'Content-Type': 'application/json',
-          Accept: 'application/json',
         },
         body: JSON.stringify({
-          sender: { name: 'EstateGate Security', email: senderEmail },
-          to: [{ email: toEmail }],
+          from: 'EstateGate Security <onboarding@resend.dev>',
+          to: [toEmail],
           subject: 'Reset Your EstateGate Password',
-          htmlContent,
+          html: htmlContent,
         }),
       });
 
       const data = await response.json().catch(() => ({}));
       if (response.ok) {
-        return { sent: true, provider: 'brevo', messageId: data.messageId };
+        return { sent: true, provider: 'resend', id: data.id };
       }
-      console.error('Brevo API rejected email:', response.status, data);
-      return { sent: false, provider: 'brevo', error: data.message || JSON.stringify(data) };
+      console.error('Resend API error:', response.status, data);
+      return { sent: false, provider: 'resend', error: data.message || JSON.stringify(data) };
     } catch (err) {
-      console.error('Brevo HTTP error:', err.message);
-      return { sent: false, provider: 'brevo', error: err.message };
+      return { sent: false, provider: 'resend', error: err.message };
     }
   }
 
-  return {
-    sent: false,
-    provider: 'none',
-    error: `Missing env vars on server (BREVO_API_KEY=${Boolean(brevoKey)}, EMAIL_USER=${Boolean(senderEmail)})`,
-  };
+  return { sent: false, provider: 'none', error: 'RESEND_API_KEY is not configured.' };
 };
-
 
 
 
