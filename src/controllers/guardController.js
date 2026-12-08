@@ -132,7 +132,7 @@ export const verifyPass = async (req, res) => {
     }
 
     if (pass.estateId !== req.user.estateId) { 
-      res.status(403).json({
+      return res.status(403).json({
         message: 'Access denied: This visitor pass belongs to a different estate.',
       });
     }
