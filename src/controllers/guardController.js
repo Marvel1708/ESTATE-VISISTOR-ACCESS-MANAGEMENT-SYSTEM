@@ -131,8 +131,8 @@ export const verifyPass = async (req, res) => {
       return res.status(404).json({ message: 'Invalid visitor pass code or QR token.' });
     }
 
-    if (pass.estateId !== req.user.estateId) {
-      return res.status(403).json({
+    if (pass.estateId !== req.user.estateId) { 
+      res.status(403).json({
         message: 'Access denied: This visitor pass belongs to a different estate.',
       });
     }
