@@ -189,6 +189,10 @@ export const createPass = async (req, res) => {
         validFrom: from,
         validTo: to,
         status: 'ACTIVE',
+        estateId: req.user.estateId,
+        residentId: req.user.id,
+        houseId: req.user.houseId,
+
       },
     });
 
